@@ -96,6 +96,7 @@ export function createContinuityPacket(overview: ProjectOverview, budget: Contin
       event_count: overview.events.length,
       decision_count: overview.decisions.length,
       folder_snapshot_count: overview.folderSnapshots.length,
+      archived_memory_count: overview.archived_memory_count ?? 0,
       latest_event_timestamp: overview.events[0]?.timestamp,
       latest_snapshot_timestamp: overview.folderSnapshots[0]?.timestamp
     },

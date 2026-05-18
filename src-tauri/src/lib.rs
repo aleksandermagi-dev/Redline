@@ -202,6 +202,54 @@ fn migrate(db: &Connection) -> rusqlite::Result<()> {
         );
         "#,
     )?;
+    for table in ARCHIVE_TABLES {
+        ensure_archive_columns(db, table)?;
+    }
+    Ok(())
+}
+
+const ARCHIVE_TABLES: [&str; 10] = [
+    "project_events",
+    "decision_records",
+    "concept_nodes",
+    "branch_records",
+    "task_records",
+    "drift_warnings",
+    "folder_snapshots",
+    "project_checks",
+    "project_signals",
+    "workflow_runs",
+];
+
+fn is_archive_table(table: &str) -> bool {
+    ARCHIVE_TABLES.contains(&table)
+}
+
+fn memory_table(record_type: &str) -> Option<&'static str> {
+    match record_type {
+        "event" => Some("project_events"),
+        "decision" => Some("decision_records"),
+        "concept" => Some("concept_nodes"),
+        "branch" => Some("branch_records"),
+        "task" => Some("task_records"),
+        "drift" => Some("drift_warnings"),
+        "snapshot" => Some("folder_snapshots"),
+        "check" => Some("project_checks"),
+        "signal" => Some("project_signals"),
+        "workflow" => Some("workflow_runs"),
+        _ => None,
+    }
+}
+
+fn ensure_archive_columns(db: &Connection, table: &str) -> rusqlite::Result<()> {
+    let mut stmt = db.prepare(&format!("PRAGMA table_info({table})"))?;
+    let columns = stmt.query_map([], |row| row.get::<_, String>(1))?.collect::<rusqlite::Result<Vec<_>>>()?;
+    if !columns.iter().any(|name| name == "archived_at") {
+        db.execute(&format!("ALTER TABLE {table} ADD COLUMN archived_at TEXT"), [])?;
+    }
+    if !columns.iter().any(|name| name == "archived_reason") {
+        db.execute(&format!("ALTER TABLE {table} ADD COLUMN archived_reason TEXT"), [])?;
+    }
     Ok(())
 }
 
@@ -357,7 +405,7 @@ fn get_overview(state: tauri::State<'_, AppState>, project_id: String) -> Result
 
 fn overview_value(db: &Connection, project_id: &str) -> rusqlite::Result<Value> {
     let project = get_project_value(db, project_id)?.ok_or(rusqlite::Error::QueryReturnedNoRows)?;
-    let events = query_values(db, "SELECT id,project_id,event_type,summary,source,timestamp,related_decision_ids,related_task_ids FROM project_events WHERE project_id=? ORDER BY timestamp DESC", project_id, event_row)?;
+    let events = query_values(db, "SELECT id,project_id,event_type,summary,source,timestamp,related_decision_ids,related_task_ids FROM project_events WHERE project_id=? AND archived_at IS NULL ORDER BY timestamp DESC", project_id, event_row)?;
     let drafts = query_values(db, "SELECT id,run_id,project_id,event_id,payload,accepted_at,created_at FROM extraction_drafts WHERE project_id=? AND accepted_at IS NULL ORDER BY created_at DESC", project_id, draft_row)?;
     Ok(json!({
         "project": project,
@@ -372,12 +420,22 @@ fn overview_value(db: &Connection, project_id: &str) -> rusqlite::Result<Value> 
         "folderSnapshots": query_json_table(db, "folder_snapshots", project_id)?,
         "checks": query_json_table(db, "project_checks", project_id)?,
         "signals": query_json_table(db, "project_signals", project_id)?,
-        "workflowRuns": query_workflow_runs(db, project_id)?
+        "workflowRuns": query_workflow_runs(db, project_id)?,
+        "archived_memory_count": archived_memory_count(db, project_id)?
     }))
 }
 
 fn query_json_table(db: &Connection, table: &str, project_id: &str) -> rusqlite::Result<Vec<Value>> {
-    let sql = format!("SELECT * FROM {table} WHERE project_id=? ORDER BY rowid DESC");
+    query_json_table_internal(db, table, project_id, false)
+}
+
+fn query_json_table_all(db: &Connection, table: &str, project_id: &str) -> rusqlite::Result<Vec<Value>> {
+    query_json_table_internal(db, table, project_id, true)
+}
+
+fn query_json_table_internal(db: &Connection, table: &str, project_id: &str, include_archived: bool) -> rusqlite::Result<Vec<Value>> {
+    let active_filter = if is_archive_table(table) && !include_archived { " AND archived_at IS NULL" } else { "" };
+    let sql = format!("SELECT * FROM {table} WHERE project_id=?{active_filter} ORDER BY rowid DESC");
     let mut stmt = db.prepare(&sql)?;
     let names: Vec<String> = stmt.column_names().iter().map(|name| name.to_string()).collect();
     let rows = stmt.query_map([project_id], |row| {
@@ -678,11 +736,21 @@ fn generate_health_report(state: tauri::State<'_, AppState>, project_id: String)
 }
 
 fn count_all(db: &Connection, table: &str, project_id: &str) -> Result<i64, String> {
-    db.query_row(&format!("SELECT COUNT(*) FROM {table} WHERE project_id=?"), [project_id], |row| row.get(0)).map_err(app_error)
+    let active_filter = if is_archive_table(table) { " AND archived_at IS NULL" } else { "" };
+    db.query_row(&format!("SELECT COUNT(*) FROM {table} WHERE project_id=?{active_filter}"), [project_id], |row| row.get(0)).map_err(app_error)
 }
 
 fn count_where(db: &Connection, table: &str, project_id: &str, condition: &str) -> Result<i64, String> {
-    db.query_row(&format!("SELECT COUNT(*) FROM {table} WHERE project_id=? AND {condition}"), [project_id], |row| row.get(0)).map_err(app_error)
+    let active_filter = if is_archive_table(table) { " AND archived_at IS NULL" } else { "" };
+    db.query_row(&format!("SELECT COUNT(*) FROM {table} WHERE project_id=?{active_filter} AND {condition}"), [project_id], |row| row.get(0)).map_err(app_error)
+}
+
+fn archived_memory_count(db: &Connection, project_id: &str) -> rusqlite::Result<i64> {
+    let mut total = 0;
+    for table in ARCHIVE_TABLES {
+        total += db.query_row(&format!("SELECT COUNT(*) FROM {table} WHERE project_id=? AND archived_at IS NOT NULL"), [project_id], |row| row.get::<_, i64>(0))?;
+    }
+    Ok(total)
 }
 
 #[tauri::command]
@@ -691,12 +759,21 @@ fn export_project(state: tauri::State<'_, AppState>, project_id: String, format:
     let overview = overview_value(&db, &project_id).map_err(app_error)?;
     if format == "markdown" {
         let project = &overview["project"];
+        let memory = project_memory_value(&db, &project_id).map_err(app_error)?;
+        let empty_archived = Vec::new();
+        let archived = memory["archived"].as_array().unwrap_or(&empty_archived)
+            .iter()
+            .map(|item| format!("- [{}] {} - {}", item["type"].as_str().unwrap_or("memory"), item["title"].as_str().unwrap_or("Untitled"), item["archived_reason"].as_str().unwrap_or("Archived")))
+            .collect::<Vec<_>>()
+            .join("\n");
         return Ok(json!({
             "format": "markdown",
-            "content": format!("# {}\n\n{}\n\n## Current State\n{}\n", project["name"].as_str().unwrap_or("Project"), project["description"].as_str().unwrap_or(""), project["current_state_summary"].as_str().unwrap_or(""))
+            "content": format!("# {}\n\n{}\n\n## Current State\n{}\n\n## Archived Memory\n{}\n", project["name"].as_str().unwrap_or("Project"), project["description"].as_str().unwrap_or(""), project["current_state_summary"].as_str().unwrap_or(""), if archived.is_empty() { "No archived memory.".to_string() } else { archived })
         }));
     }
-    Ok(overview)
+    let mut overview_with_memory = overview;
+    overview_with_memory["memory"] = project_memory_value(&db, &project_id).map_err(app_error)?;
+    Ok(overview_with_memory)
 }
 
 #[tauri::command]
@@ -718,38 +795,330 @@ fn get_context_packet(state: tauri::State<'_, AppState>, project_id: String, bud
         "detected_checks": overview["checks"].as_array().unwrap_or(&Vec::new()).iter().take(limit).cloned().collect::<Vec<_>>(),
         "drift_and_stability_risks": overview["driftWarnings"].as_array().unwrap_or(&Vec::new()).iter().take(limit).cloned().collect::<Vec<_>>(),
         "recommended_next_review": "Review latest drift warnings, then run detected checks before major work.",
-        "provenance": {"event_count": overview["events"].as_array().map(|a| a.len()).unwrap_or(0), "decision_count": overview["decisions"].as_array().map(|a| a.len()).unwrap_or(0), "folder_snapshot_count": overview["folderSnapshots"].as_array().map(|a| a.len()).unwrap_or(0)},
+        "provenance": {"event_count": overview["events"].as_array().map(|a| a.len()).unwrap_or(0), "decision_count": overview["decisions"].as_array().map(|a| a.len()).unwrap_or(0), "folder_snapshot_count": overview["folderSnapshots"].as_array().map(|a| a.len()).unwrap_or(0), "archived_memory_count": overview["archived_memory_count"]},
         "approximate_tokens": limit * 180
+    }))
+}
+
+#[tauri::command]
+fn get_project_memory(state: tauri::State<'_, AppState>, project_id: String) -> Result<Value, String> {
+    let db = state.db.lock().map_err(app_error)?;
+    get_project_value(&db, &project_id).map_err(app_error)?.ok_or_else(|| "Project not found.".to_string())?;
+    project_memory_value(&db, &project_id).map_err(app_error)
+}
+
+#[tauri::command]
+fn archive_memory(state: tauri::State<'_, AppState>, project_id: String, record_type: String, record_id: String, input: Value) -> Result<Value, String> {
+    let db = state.db.lock().map_err(app_error)?;
+    let table = memory_table(&record_type).ok_or_else(|| "Unsupported memory type.".to_string())?;
+    let reason = input["reason"].as_str().unwrap_or("");
+    let changed = db.execute(
+        &format!("UPDATE {table} SET archived_at=?, archived_reason=? WHERE project_id=? AND id=?"),
+        params![now(), reason, project_id, record_id],
+    ).map_err(app_error)?;
+    if changed == 0 {
+        return Err("Memory record not found.".to_string());
+    }
+    project_memory_value(&db, &project_id).map_err(app_error)
+}
+
+#[tauri::command]
+fn restore_memory(state: tauri::State<'_, AppState>, project_id: String, record_type: String, record_id: String) -> Result<Value, String> {
+    let db = state.db.lock().map_err(app_error)?;
+    let table = memory_table(&record_type).ok_or_else(|| "Unsupported memory type.".to_string())?;
+    let changed = db.execute(
+        &format!("UPDATE {table} SET archived_at=NULL, archived_reason=NULL WHERE project_id=? AND id=?"),
+        params![project_id, record_id],
+    ).map_err(app_error)?;
+    if changed == 0 {
+        return Err("Memory record not found.".to_string());
+    }
+    project_memory_value(&db, &project_id).map_err(app_error)
+}
+
+fn project_memory_value(db: &Connection, project_id: &str) -> rusqlite::Result<Value> {
+    let mut active = Vec::new();
+    let mut archived = Vec::new();
+    for (record_type, table) in [
+        ("event", "project_events"),
+        ("decision", "decision_records"),
+        ("concept", "concept_nodes"),
+        ("branch", "branch_records"),
+        ("task", "task_records"),
+        ("drift", "drift_warnings"),
+        ("snapshot", "folder_snapshots"),
+        ("check", "project_checks"),
+        ("signal", "project_signals"),
+        ("workflow", "workflow_runs"),
+    ] {
+        for row in query_json_table_all(db, table, project_id)? {
+            let item = memory_item(record_type, &row);
+            if item["status"] == "archived" {
+                archived.push(item);
+            } else {
+                active.push(item);
+            }
+        }
+    }
+    let pending = query_values(db, "SELECT id,run_id,project_id,event_id,payload,accepted_at,created_at FROM extraction_drafts WHERE project_id=? AND accepted_at IS NULL ORDER BY created_at DESC", project_id, draft_row)?
+        .into_iter()
+        .map(|draft| json!({
+            "id": draft["id"],
+            "type": "event",
+            "title": "Pending extraction draft",
+            "body": draft["payload"]["projectSummary"].as_str().unwrap_or("Review extracted decisions, branches, tasks, and drift warnings."),
+            "source": format!("event:{}", draft["event_id"].as_str().unwrap_or("")),
+            "timestamp": draft["created_at"],
+            "status": "pending",
+            "provenance": draft["run_id"]
+        }))
+        .collect::<Vec<_>>();
+    let source_count = active.iter().chain(archived.iter()).filter_map(|item| item["source"].as_str()).collect::<HashSet<_>>().len();
+    active.sort_by(|a, b| b["timestamp"].as_str().unwrap_or("").cmp(a["timestamp"].as_str().unwrap_or("")));
+    archived.sort_by(|a, b| b["timestamp"].as_str().unwrap_or("").cmp(a["timestamp"].as_str().unwrap_or("")));
+    let active_count = active.len();
+    let pending_count = pending.len();
+    let archived_count = archived.len();
+    Ok(json!({
+        "project_id": project_id,
+        "generated_at": now(),
+        "active": active,
+        "pending": pending,
+        "archived": archived,
+        "counts": {"active": active_count, "pending": pending_count, "archived": archived_count, "sources": source_count}
+    }))
+}
+
+fn value_string(row: &Value, key: &str) -> String {
+    row[key].as_str().unwrap_or("").to_string()
+}
+
+fn memory_item(record_type: &str, row: &Value) -> Value {
+    let archived_at = value_string(row, "archived_at");
+    let status = if archived_at.is_empty() { "active" } else { "archived" };
+    let (title, body, source, timestamp, provenance) = match record_type {
+        "event" => (value_string(row, "summary"), value_string(row, "event_type"), value_string(row, "source"), value_string(row, "timestamp"), String::new()),
+        "decision" => (value_string(row, "decision"), value_string(row, "rationale"), value_string(row, "source"), value_string(row, "timestamp"), value_string(row, "provenance_event_id")),
+        "concept" => (value_string(row, "concept_name"), value_string(row, "description"), "concept".to_string(), value_string(row, "last_seen"), value_string(row, "provenance_event_id")),
+        "branch" => (value_string(row, "branch_name"), value_string(row, "current_summary"), value_string(row, "status"), value_string(row, "timestamp"), value_string(row, "provenance_event_id")),
+        "task" => (value_string(row, "task"), value_string(row, "rationale"), value_string(row, "status"), value_string(row, "updated_at"), value_string(row, "provenance_event_id")),
+        "drift" => (value_string(row, "drift_type"), value_string(row, "description"), "drift warning".to_string(), value_string(row, "timestamp"), value_string(row, "provenance_event_id")),
+        "snapshot" => (value_string(row, "folder_path"), value_string(row, "summary"), value_string(row, "source"), value_string(row, "timestamp"), String::new()),
+        "check" => (value_string(row, "command"), value_string(row, "check_type"), value_string(row, "source"), value_string(row, "last_seen"), String::new()),
+        "signal" => (value_string(row, "label"), value_string(row, "description"), value_string(row, "signal_type"), value_string(row, "timestamp"), String::new()),
+        "workflow" => {
+            let output = row["output"].as_str().and_then(|text| serde_json::from_str::<Value>(text).ok()).unwrap_or(json!({}));
+            (value_string(row, "module_id"), output["summary"].as_str().unwrap_or("Workflow run").to_string(), value_string(row, "status"), value_string(row, "updated_at"), String::new())
+        }
+        _ => ("Memory".to_string(), String::new(), String::new(), String::new(), String::new()),
+    };
+    json!({
+        "id": row["id"],
+        "type": record_type,
+        "title": title,
+        "body": body,
+        "source": source,
+        "timestamp": timestamp,
+        "status": status,
+        "archived_at": row["archived_at"],
+        "archived_reason": row["archived_reason"],
+        "provenance": provenance
+    })
+}
+
+#[tauri::command]
+fn get_azari_trial_benchmark() -> Result<Value, String> {
+    Ok(json!({
+        "id": "azari-continuity-trial",
+        "name": "Azari Continuity Trial",
+        "description": "Benchmark profile for testing whether a complex continuity/why-layer project can be tracked without being flattened into tasks.",
+        "success_criteria": [
+            "Detects validation, suite, system sweep, health, or test checks.",
+            "Identifies core docs, source entrypoints, and likely why-layer files.",
+            "Creates a useful current-state summary.",
+            "Creates reviewable drafts instead of auto-accepting extracted decisions.",
+            "Flags drift, stale assumptions, missing checks, blocked work, or unresolved branches.",
+            "Produces a compact continuity packet suitable for agent handoff."
+        ],
+        "expected_signals": ["documentation", "entrypoint", "why-layer", "stability-risk", "stack"],
+        "expected_checks": ["test", "validation", "build"]
     }))
 }
 
 #[tauri::command]
 fn run_workflow(state: tauri::State<'_, AppState>, project_id: String, module_id: String, input: Value) -> Result<Value, String> {
     let db = state.db.lock().map_err(app_error)?;
+    let overview = overview_value(&db, &project_id).map_err(app_error)?;
     let report = input["validationReport"].as_str().unwrap_or("");
     let text = input["patch"].as_str().or_else(|| input["changeNotes"].as_str()).or_else(|| input["context"].as_str()).unwrap_or("");
-    let combined = format!("{}\n{}", report, text);
+    let project_evidence = workflow_project_evidence(&overview);
+    let combined = format!("{}\n{}\n{}", report, text, project_evidence);
     if module_id != "refactor-tracker" && module_id != "systems-auditor" && text.trim().is_empty() {
         return Err("Workflow context is required.".to_string());
     }
     if module_id == "systems-auditor" && combined.trim().is_empty() {
-        return Err("Systems Auditor requires validation, context, or tracked project evidence.".to_string());
+        return Err("Systems Auditor needs a validation report, typed context, detected checks, health report, or tracked folder snapshot.".to_string());
     }
-    let output = workflow_output(&module_id, combined.trim());
+    let output = workflow_output(&module_id, combined.trim(), &input);
     let run_id = id();
     let ts = now();
     db.execute("INSERT INTO workflow_runs (id,project_id,module_id,status,input_summary,output,review_required,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?)",
-        params![run_id, project_id, module_id, "draft", text.chars().take(180).collect::<String>(), json_text(output.clone()), 1, ts, ts]).map_err(app_error)?;
+        params![run_id, project_id, module_id, "draft", combined.trim().chars().take(180).collect::<String>(), json_text(output.clone()), 1, ts, ts]).map_err(app_error)?;
     db.query_row("SELECT id,project_id,module_id,status,input_summary,output,review_required,rejection_reason,created_at,updated_at,accepted_at,rejected_at FROM workflow_runs WHERE id=?", [run_id], |row| {
         Ok(json!({"id": row.get::<_, String>(0)?, "project_id": row.get::<_, String>(1)?, "module_id": row.get::<_, String>(2)?, "status": row.get::<_, String>(3)?, "input_summary": row.get::<_, String>(4)?, "output": parse_json(row.get::<_, String>(5)?, json!({})), "review_required": row.get::<_, i64>(6)? == 1, "rejection_reason": row.get::<_, Option<String>>(7)?, "created_at": row.get::<_, String>(8)?, "updated_at": row.get::<_, String>(9)?, "accepted_at": row.get::<_, Option<String>>(10)?, "rejected_at": row.get::<_, Option<String>>(11)?}))
     }).map_err(app_error)
 }
 
-fn workflow_output(module_id: &str, text: &str) -> Value {
+fn workflow_project_evidence(overview: &Value) -> String {
+    let mut lines = Vec::new();
+    if let Some(report) = overview["latestHealthReport"].as_object() {
+        if let Some(summary) = report.get("summary").and_then(Value::as_str) {
+            lines.push(format!("Health report: {summary}"));
+        }
+    }
+    for check in overview["checks"].as_array().unwrap_or(&Vec::new()) {
+        lines.push(format!(
+            "Detected check: {} ({}) from {}",
+            check["command"].as_str().unwrap_or("check"),
+            check["check_type"].as_str().unwrap_or("unknown"),
+            check["source"].as_str().unwrap_or("scan")
+        ));
+    }
+    for signal in overview["signals"].as_array().unwrap_or(&Vec::new()) {
+        lines.push(format!(
+            "Project signal: {} - {}",
+            signal["label"].as_str().unwrap_or("signal"),
+            signal["description"].as_str().unwrap_or("")
+        ));
+    }
+    for snapshot in overview["folderSnapshots"].as_array().unwrap_or(&Vec::new()) {
+        lines.push(format!(
+            "Folder snapshot: {} - {}",
+            snapshot["folder_path"].as_str().unwrap_or("snapshot"),
+            snapshot["summary"].as_str().unwrap_or("")
+        ));
+        for file in snapshot["files"].as_array().unwrap_or(&Vec::new()).iter().take(8) {
+            lines.push(format!(
+                "Snapshot file: {}\n{}",
+                file["path"].as_str().unwrap_or("file"),
+                file["excerpt"].as_str().unwrap_or("").chars().take(700).collect::<String>()
+            ));
+        }
+    }
+    lines.join("\n")
+}
+
+fn systems_auditor_output(text: &str, input: &Value) -> Value {
+    let lane = input["lane"].as_str().unwrap_or("general");
+    let preset = input["preset"].as_str().unwrap_or("universal");
+    let suggested_verification = best_desktop_verification(text);
+    let evidence = if text.trim().is_empty() {
+        "Tracked project evidence was available but had no text excerpt.".to_string()
+    } else {
+        text.chars().take(260).collect::<String>()
+    };
+    let blocker = Regex::new("(?i)fail|error|blocked|regression|crash|unstable").unwrap().is_match(text);
+    let authority_note = if preset == "azari-authority" {
+        " Azari-style authority boundaries were included as checklist context."
+    } else {
+        ""
+    };
+    let finding_title = if blocker {
+        "Validation or project evidence indicates current stability risk"
+    } else {
+        "Tracked project evidence audit checkpoint"
+    };
+    let evidence_grade = if Regex::new("(?i)fail|pass|error|warning|detected check|health report|folder snapshot").unwrap().is_match(text) {
+        "confirmed"
+    } else {
+        "suspected"
+    };
+    let impact = if blocker { "blocks-current-stability" } else { "future-hardening" };
+    let executive = if blocker {
+        format!("{lane} audit found a possible current stability blocker using {preset} preset. Fix blocker-grade findings before handoff.")
+    } else {
+        format!("{lane} audit completed using {preset} preset. No confirmed current stability blocker was found from available evidence.")
+    };
+    json!({
+        "summary": "Systems audit completed as evidence-graded continuity guidance pending review.",
+        "executive_verdict": executive,
+        "engineer_appendix": format!("Desktop Systems Auditor reviewed pasted input plus tracked project evidence. Lane: {lane}. Preset: {preset}.{authority_note}\n\nVerification: {suggested_verification}\n\nEvidence excerpt:\n{evidence}"),
+        "patch_priority_order": [
+            format!("1. Run {suggested_verification} and paste the result into the next audit."),
+            "2. Address blocker-grade findings before future hardening."
+        ],
+        "findings": [{
+            "title": finding_title,
+            "severity": if blocker { 3 } else { 2 },
+            "category": if blocker { "bug" } else { "maintainability" },
+            "description": "Systems Auditor reviewed available validation/context and tracked Continuity Layer project evidence.",
+            "evidence": [evidence],
+            "recommendation": "Confirm with project validation before accepting this as implementation guidance.",
+            "evidence_grade": evidence_grade,
+            "stability_impact": impact,
+            "suggested_verification": suggested_verification,
+            "already_covered_by": desktop_coverage_sources(text),
+            "audit_memory_status": "new",
+            "lane": lane
+        }],
+        "draft_comments": ["Systems Auditor creates advisory findings with evidence, verification, and priority order."],
+        "proposed_patches": [],
+        "implementation_notes": [
+            "Suggested only until reviewed.",
+            "After acceptance, humans or AI agents may use this output as approved implementation guidance.",
+            "Continuity Layer does not silently mutate project files."
+        ],
+        "continuity_updates": {
+            "event_summary": "Systems Auditor recorded a validation-grounded continuity audit.",
+            "branch_suggestions": ["Review Systems Auditor findings"],
+            "drift_warnings": [{
+                "drift_type": "workflow-maintainability",
+                "description": "Systems audit recommends validation before handoff.",
+                "severity": if blocker { 3 } else { 2 },
+                "evidence": [text.chars().take(160).collect::<String>()],
+                "suggested_review": "Run validation and rerun audit if needed."
+            }]
+        }
+    })
+}
+
+fn best_desktop_verification(text: &str) -> String {
+    let npm = Regex::new("npm run [A-Za-z0-9:_-]+|npm test").unwrap();
+    if let Some(found) = npm.find(text) {
+        return found.as_str().to_string();
+    }
+    if Regex::new("(?i)system_sweep").unwrap().is_match(text) {
+        return "system_sweep".to_string();
+    }
+    if Regex::new("(?i)pytest").unwrap().is_match(text) {
+        return "pytest".to_string();
+    }
+    "Run the strongest detected project test/build/validation check.".to_string()
+}
+
+fn desktop_coverage_sources(text: &str) -> Vec<String> {
+    let mut sources = Vec::new();
+    if Regex::new("npm run [A-Za-z0-9:_-]+|npm test").unwrap().is_match(text) {
+        sources.push(best_desktop_verification(text));
+    }
+    if Regex::new("(?i)health report").unwrap().is_match(text) {
+        sources.push("latest project health report".to_string());
+    }
+    if Regex::new("(?i)detected check").unwrap().is_match(text) {
+        sources.push("detected project checks".to_string());
+    }
+    if sources.is_empty() {
+        sources.push("tracked project evidence".to_string());
+    }
+    sources.truncate(5);
+    sources
+}
+
+fn workflow_output(module_id: &str, text: &str, input: &Value) -> Value {
     match module_id {
         "doc-writer" => json!({"summary":"Documentation review created suggested docs guidance pending review.","findings":[{"title":"Potential documentation drift","severity":2,"category":"docs","description":"The supplied change context may need README or docs updates.","evidence":[text.chars().take(160).collect::<String>()],"recommendation":"Review README/docs for changed commands, behavior, or setup notes."}],"draft_comments":["Proposed docs should explain the user-visible change and any new validation steps."],"proposed_patches":[],"implementation_notes":["Suggested only until reviewed.","After acceptance, humans or AI agents may use this output as approved implementation guidance.","Continuity Layer does not silently mutate project files."],"continuity_updates":{"event_summary":"Doc Writer checked for documentation drift.","branch_suggestions":["Review documentation drift from recent change"],"drift_warnings":[{"drift_type":"documentation-drift","description":"Code or behavior may have changed without matching docs.","severity":2,"evidence":[text.chars().take(160).collect::<String>()],"suggested_review":"Update docs or explicitly mark no docs needed."}]}}),
         "refactor-tracker" => json!({"summary":"Refactor tracker produced suggested maintenance guidance pending review.","findings":[{"title":"Review TODO/FIXME and large files","severity":2,"category":"refactor","description":"Desktop parity uses tracked snapshots for deeper refactor scoring; this first pass records the review branch.","evidence":["Tracked project snapshot context"],"recommendation":"Prioritize TODO/FIXME clusters and files with broad responsibility."}],"draft_comments":[],"proposed_patches":[],"implementation_notes":["Suggested only until reviewed.","After acceptance, humans or AI agents may use this output as approved implementation guidance.","Continuity Layer does not silently mutate project files."],"continuity_updates":{"event_summary":"Refactor Tracker reviewed maintainability signals.","branch_suggestions":["Prioritize maintainability review"],"drift_warnings":[]}}),
-        "systems-auditor" => json!({"summary":"Systems audit completed as evidence-graded continuity guidance pending review.","executive_verdict":"Desktop Systems Auditor parity produced a review-safe audit checkpoint. Use Node/API mode for full prior-audit memory scoring.","engineer_appendix":"Validation/context was reviewed before broader recommendations. Findings remain advisory until accepted.","patch_priority_order":["1. Run the strongest detected validation command and paste the report into the next audit.","2. Address blocker-grade findings before future hardening."],"findings":[{"title":"Validation-grounded audit checkpoint","severity":2,"category":"maintainability","description":"The desktop auditor recorded a stability review using supplied validation/context.","evidence":[text.chars().take(160).collect::<String>()],"recommendation":"Confirm with project validation before accepting this as implementation guidance.","evidence_grade":"suspected","stability_impact":"future-hardening","suggested_verification":"Run detected project validation checks.","already_covered_by":[],"audit_memory_status":"new","lane":"general"}],"draft_comments":["Systems Auditor creates advisory findings with evidence, verification, and priority order."],"proposed_patches":[],"implementation_notes":["Suggested only until reviewed.","After acceptance, humans or AI agents may use this output as approved implementation guidance.","Continuity Layer does not silently mutate project files."],"continuity_updates":{"event_summary":"Systems Auditor recorded a validation-grounded continuity audit.","branch_suggestions":["Review Systems Auditor findings"],"drift_warnings":[{"drift_type":"workflow-maintainability","description":"Systems audit recommends validation before handoff.","severity":2,"evidence":[text.chars().take(160).collect::<String>()],"suggested_review":"Run validation and rerun audit if needed."}]}}),
+        "systems-auditor" => systems_auditor_output(text, input),
         _ => json!({"summary":"PR review created suggested fix guidance pending review.","findings":[{"title":"Review patch validation","severity":2,"category":"missing-tests","description":"The patch should be backed by tests or a clear manual verification path.","evidence":[text.chars().take(160).collect::<String>()],"recommendation":"Run or document the smallest validation command that covers this change."}],"draft_comments":["Check for regressions, missing tests, security-sensitive changes, and style consistency."],"proposed_patches":[],"implementation_notes":["Suggested only until reviewed.","After acceptance, humans or AI agents may use this output as approved implementation guidance.","Continuity Layer does not silently mutate project files."],"continuity_updates":{"event_summary":"PR Reviewer inspected a patch/diff.","branch_suggestions":["Follow up on PR review findings"],"drift_warnings":[]}})
     }
 }
@@ -803,6 +1172,10 @@ pub fn run() {
             generate_health_report,
             export_project,
             get_context_packet,
+            get_project_memory,
+            archive_memory,
+            restore_memory,
+            get_azari_trial_benchmark,
             list_workflow_modules,
             run_workflow,
             accept_workflow,

@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import type {
   BranchRecord,
+  ArchiveMeta,
   ConceptNode,
   DecisionRecord,
   DriftWarning,
@@ -14,9 +15,12 @@ import type {
   ProjectCheck,
   ProjectEvent,
   ProjectHealthReport,
+  ProjectMemory,
   ProjectOverview,
   ProjectSignal,
   ProjectStatus,
+  MemoryItem,
+  MemoryRecordType,
   TaskRecord,
   WorkflowRun
 } from "../../shared/types";
@@ -227,6 +231,28 @@ function migrate(db: Database.Database) {
       rejected_at TEXT
     );
   `);
+  for (const table of archiveTables.map((item) => item.table)) {
+    ensureColumn(db, table, "archived_at", "TEXT");
+    ensureColumn(db, table, "archived_reason", "TEXT");
+  }
+}
+
+const archiveTables: Array<{ type: MemoryRecordType; table: string }> = [
+  { type: "event", table: "project_events" },
+  { type: "decision", table: "decision_records" },
+  { type: "concept", table: "concept_nodes" },
+  { type: "branch", table: "branch_records" },
+  { type: "task", table: "task_records" },
+  { type: "drift", table: "drift_warnings" },
+  { type: "snapshot", table: "folder_snapshots" },
+  { type: "check", table: "project_checks" },
+  { type: "signal", table: "project_signals" },
+  { type: "workflow", table: "workflow_runs" }
+];
+
+function ensureColumn(db: Database.Database, table: string, column: string, type: string) {
+  const columns = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
+  if (!columns.some((item) => item.name === column)) db.prepare(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`).run();
 }
 
 export const now = () => new Date().toISOString();
@@ -332,18 +358,18 @@ function mapRows<T>(db: AppDb, sql: string, projectId: string, mapper: (row: Rec
 export function getOverview(db: AppDb, projectId: string): ProjectOverview | undefined {
   const project = getProject(db, projectId);
   if (!project) return undefined;
-  const events = mapRows(db, "SELECT * FROM project_events WHERE project_id = ? ORDER BY timestamp DESC", projectId, toEvent);
-  const decisions = mapRows(db, "SELECT * FROM decision_records WHERE project_id = ? ORDER BY timestamp DESC", projectId, toDecision);
-  const concepts = mapRows(db, "SELECT * FROM concept_nodes WHERE project_id = ? ORDER BY weight DESC, last_seen DESC", projectId, toConcept);
-  const branches = mapRows(db, "SELECT * FROM branch_records WHERE project_id = ? ORDER BY timestamp DESC", projectId, toBranch);
-  const tasks = mapRows(db, "SELECT * FROM task_records WHERE project_id = ? ORDER BY status, priority DESC, updated_at DESC", projectId, toTask);
-  const driftWarnings = mapRows(db, "SELECT * FROM drift_warnings WHERE project_id = ? ORDER BY severity DESC, timestamp DESC", projectId, toDrift);
+  const events = mapRows(db, "SELECT * FROM project_events WHERE project_id = ? AND archived_at IS NULL ORDER BY timestamp DESC", projectId, toEvent);
+  const decisions = mapRows(db, "SELECT * FROM decision_records WHERE project_id = ? AND archived_at IS NULL ORDER BY timestamp DESC", projectId, toDecision);
+  const concepts = mapRows(db, "SELECT * FROM concept_nodes WHERE project_id = ? AND archived_at IS NULL ORDER BY weight DESC, last_seen DESC", projectId, toConcept);
+  const branches = mapRows(db, "SELECT * FROM branch_records WHERE project_id = ? AND archived_at IS NULL ORDER BY timestamp DESC", projectId, toBranch);
+  const tasks = mapRows(db, "SELECT * FROM task_records WHERE project_id = ? AND archived_at IS NULL ORDER BY status, priority DESC, updated_at DESC", projectId, toTask);
+  const driftWarnings = mapRows(db, "SELECT * FROM drift_warnings WHERE project_id = ? AND archived_at IS NULL ORDER BY severity DESC, timestamp DESC", projectId, toDrift);
   const healthRow = db.prepare("SELECT * FROM project_health_reports WHERE project_id = ? ORDER BY timestamp DESC LIMIT 1").get(projectId);
   const pendingDrafts = mapRows(db, "SELECT * FROM extraction_drafts WHERE project_id = ? AND accepted_at IS NULL ORDER BY created_at DESC", projectId, toDraft);
-  const folderSnapshots = mapRows(db, "SELECT * FROM folder_snapshots WHERE project_id = ? ORDER BY timestamp DESC LIMIT 10", projectId, toFolderSnapshot);
-  const checks = mapRows(db, "SELECT * FROM project_checks WHERE project_id = ? ORDER BY check_type, confidence DESC, command", projectId, toProjectCheck);
-  const signals = mapRows(db, "SELECT * FROM project_signals WHERE project_id = ? ORDER BY severity DESC, timestamp DESC", projectId, toProjectSignal);
-  const workflowRuns = mapRows(db, "SELECT * FROM workflow_runs WHERE project_id = ? ORDER BY created_at DESC", projectId, toWorkflowRun);
+  const folderSnapshots = mapRows(db, "SELECT * FROM folder_snapshots WHERE project_id = ? AND archived_at IS NULL ORDER BY timestamp DESC LIMIT 10", projectId, toFolderSnapshot);
+  const checks = mapRows(db, "SELECT * FROM project_checks WHERE project_id = ? AND archived_at IS NULL ORDER BY check_type, confidence DESC, command", projectId, toProjectCheck);
+  const signals = mapRows(db, "SELECT * FROM project_signals WHERE project_id = ? AND archived_at IS NULL ORDER BY severity DESC, timestamp DESC", projectId, toProjectSignal);
+  const workflowRuns = mapRows(db, "SELECT * FROM workflow_runs WHERE project_id = ? AND archived_at IS NULL ORDER BY created_at DESC", projectId, toWorkflowRun);
   return {
     project,
     events,
@@ -357,8 +383,16 @@ export function getOverview(db: AppDb, projectId: string): ProjectOverview | und
     folderSnapshots,
     checks,
     signals,
-    workflowRuns
+    workflowRuns,
+    archived_memory_count: archivedMemoryCount(db, projectId)
   };
+}
+
+function archivedMemoryCount(db: AppDb, projectId: string) {
+  return archiveTables.reduce((total, item) => {
+    const row = db.prepare(`SELECT COUNT(*) AS count FROM ${item.table} WHERE project_id = ? AND archived_at IS NOT NULL`).get(projectId) as { count: number };
+    return total + Number(row.count ?? 0);
+  }, 0);
 }
 
 export function updateProjectSummary(db: AppDb, projectId: string, summary: string) {
@@ -382,7 +416,7 @@ export function replaceProjectChecks(db: AppDb, projectId: string, checks: Omit<
   const timestamp = now();
   const rows = checks.map((check) => ({ ...check, id: id(), project_id: projectId, last_seen: timestamp }));
   const tx = db.transaction(() => {
-    db.prepare("DELETE FROM project_checks WHERE project_id = ?").run(projectId);
+    db.prepare("DELETE FROM project_checks WHERE project_id = ? AND archived_at IS NULL").run(projectId);
     const stmt = db.prepare("INSERT INTO project_checks (id, project_id, command, check_type, source, confidence, last_seen) VALUES (@id, @project_id, @command, @check_type, @source, @confidence, @last_seen)");
     rows.forEach((row) => stmt.run(row));
   });
@@ -394,7 +428,7 @@ export function replaceProjectSignals(db: AppDb, projectId: string, signals: Omi
   const timestamp = now();
   const rows = signals.map((signal) => ({ ...signal, id: id(), project_id: projectId, timestamp }));
   const tx = db.transaction(() => {
-    db.prepare("DELETE FROM project_signals WHERE project_id = ?").run(projectId);
+    db.prepare("DELETE FROM project_signals WHERE project_id = ? AND archived_at IS NULL").run(projectId);
     const stmt = db.prepare("INSERT INTO project_signals (id, project_id, signal_type, label, description, severity, source, timestamp) VALUES (@id, @project_id, @signal_type, @label, @description, @severity, @source, @timestamp)");
     rows.forEach((row) => stmt.run(row));
   });
@@ -403,7 +437,62 @@ export function replaceProjectSignals(db: AppDb, projectId: string, signals: Omi
 }
 
 export function getProjectChecks(db: AppDb, projectId: string): ProjectCheck[] {
-  return mapRows(db, "SELECT * FROM project_checks WHERE project_id = ? ORDER BY check_type, confidence DESC, command", projectId, toProjectCheck);
+  return mapRows(db, "SELECT * FROM project_checks WHERE project_id = ? AND archived_at IS NULL ORDER BY check_type, confidence DESC, command", projectId, toProjectCheck);
+}
+
+export function getProjectMemory(db: AppDb, projectId: string): ProjectMemory | undefined {
+  if (!getProject(db, projectId)) return undefined;
+  const active: MemoryItem[] = [];
+  const archived: MemoryItem[] = [];
+  const pending = mapRows(db, "SELECT * FROM extraction_drafts WHERE project_id = ? AND accepted_at IS NULL ORDER BY created_at DESC", projectId, toDraft)
+    .map((draft): MemoryItem => ({
+      id: draft.id,
+      type: "event",
+      title: "Pending extraction draft",
+      body: draft.payload.projectSummary || `Draft contains ${draft.payload.decisions.length} decision(s), ${draft.payload.branches.length} branch(es), ${draft.payload.tasks.length} task(s).`,
+      source: `event:${draft.event_id}`,
+      timestamp: draft.created_at,
+      status: "pending",
+      provenance: draft.run_id
+    }));
+
+  const push = (item: MemoryItem) => (item.status === "archived" ? archived : active).push(item);
+  allEvents(db, projectId).forEach((item) => push(eventMemory(item)));
+  allDecisions(db, projectId).forEach((item) => push(decisionMemory(item)));
+  allConcepts(db, projectId).forEach((item) => push(conceptMemory(item)));
+  allBranches(db, projectId).forEach((item) => push(branchMemory(item)));
+  allTasks(db, projectId).forEach((item) => push(taskMemory(item)));
+  allDrift(db, projectId).forEach((item) => push(driftMemory(item)));
+  allSnapshots(db, projectId).forEach((item) => push(snapshotMemory(item)));
+  allChecks(db, projectId).forEach((item) => push(checkMemory(item)));
+  allSignals(db, projectId).forEach((item) => push(signalMemory(item)));
+  allWorkflowRuns(db, projectId).forEach((item) => push(workflowMemory(item)));
+
+  const sources = new Set([...active, ...archived].map((item) => item.source).filter(Boolean));
+  return {
+    project_id: projectId,
+    generated_at: now(),
+    active: active.sort(sortMemory),
+    pending,
+    archived: archived.sort(sortMemory),
+    counts: { active: active.length, pending: pending.length, archived: archived.length, sources: sources.size }
+  };
+}
+
+export function archiveMemoryRecord(db: AppDb, projectId: string, type: MemoryRecordType, recordId: string, reason = ""): ProjectMemory | undefined {
+  const table = archiveTables.find((item) => item.type === type)?.table;
+  if (!table || !getProject(db, projectId)) return undefined;
+  const result = db.prepare(`UPDATE ${table} SET archived_at = ?, archived_reason = ? WHERE project_id = ? AND id = ?`).run(now(), reason, projectId, recordId);
+  if (!result.changes) return undefined;
+  return getProjectMemory(db, projectId);
+}
+
+export function restoreMemoryRecord(db: AppDb, projectId: string, type: MemoryRecordType, recordId: string): ProjectMemory | undefined {
+  const table = archiveTables.find((item) => item.type === type)?.table;
+  if (!table || !getProject(db, projectId)) return undefined;
+  const result = db.prepare(`UPDATE ${table} SET archived_at = NULL, archived_reason = NULL WHERE project_id = ? AND id = ?`).run(projectId, recordId);
+  if (!result.changes) return undefined;
+  return getProjectMemory(db, projectId);
 }
 
 export function insertWorkflowRun(db: AppDb, run: WorkflowRun): WorkflowRun {
@@ -423,7 +512,7 @@ export function insertWorkflowRun(db: AppDb, run: WorkflowRun): WorkflowRun {
 }
 
 export function listWorkflowRuns(db: AppDb, projectId: string): WorkflowRun[] {
-  return mapRows(db, "SELECT * FROM workflow_runs WHERE project_id = ? ORDER BY created_at DESC", projectId, toWorkflowRun);
+  return mapRows(db, "SELECT * FROM workflow_runs WHERE project_id = ? AND archived_at IS NULL ORDER BY created_at DESC", projectId, toWorkflowRun);
 }
 
 export function getWorkflowRun(db: AppDb, projectId: string, runId: string): WorkflowRun | undefined {
@@ -438,7 +527,10 @@ export function acceptWorkflowRun(db: AppDb, projectId: string, runId: string): 
   const tx = db.transaction(() => {
     db.prepare("UPDATE workflow_runs SET status = 'accepted', accepted_at = ?, updated_at = ? WHERE id = ?").run(timestamp, timestamp, run.id);
     const event = insertEvent(db, projectId, run.output.continuity_updates.event_summary, `workflow:${run.module_id}`);
-    const branchStmt = db.prepare("INSERT INTO branch_records VALUES (@id, @project_id, @branch_name, @description, @status, @reason_created, @current_summary, @linked_decisions, @timestamp, @provenance_event_id, @provenance_extraction_run_id)");
+    const branchStmt = db.prepare(`
+      INSERT INTO branch_records (id, project_id, branch_name, description, status, reason_created, current_summary, linked_decisions, timestamp, provenance_event_id, provenance_extraction_run_id)
+      VALUES (@id, @project_id, @branch_name, @description, @status, @reason_created, @current_summary, @linked_decisions, @timestamp, @provenance_event_id, @provenance_extraction_run_id)
+    `);
     for (const branchName of run.output.continuity_updates.branch_suggestions) {
       branchStmt.run({
         id: id(),
@@ -454,7 +546,10 @@ export function acceptWorkflowRun(db: AppDb, projectId: string, runId: string): 
         provenance_extraction_run_id: null
       });
     }
-    const driftStmt = db.prepare("INSERT INTO drift_warnings VALUES (@id, @project_id, @drift_type, @description, @severity, @evidence, @suggested_review, @timestamp, @provenance_event_id, @provenance_extraction_run_id)");
+    const driftStmt = db.prepare(`
+      INSERT INTO drift_warnings (id, project_id, drift_type, description, severity, evidence, suggested_review, timestamp, provenance_event_id, provenance_extraction_run_id)
+      VALUES (@id, @project_id, @drift_type, @description, @severity, @evidence, @suggested_review, @timestamp, @provenance_event_id, @provenance_extraction_run_id)
+    `);
     for (const warning of run.output.continuity_updates.drift_warnings) {
       driftStmt.run({
         id: id(),
@@ -524,7 +619,8 @@ function provenance(draft: ExtractionDraft) {
 function insertDecision(db: AppDb, projectId: string, draft: ExtractionDraft, item: ExtractionDraftPayload["decisions"][number]) {
   const record = { ...item, id: id(), project_id: projectId, timestamp: now(), ...provenance(draft) };
   db.prepare(`
-    INSERT INTO decision_records VALUES (@id, @project_id, @decision, @rationale, @constraints, @tradeoffs, @alternatives_considered, @failed_paths, @served_goal, @reversal_conditions, @confidence, @source, @timestamp, @provenance_event_id, @provenance_extraction_run_id)
+    INSERT INTO decision_records (id, project_id, decision, rationale, constraints, tradeoffs, alternatives_considered, failed_paths, served_goal, reversal_conditions, confidence, source, timestamp, provenance_event_id, provenance_extraction_run_id)
+    VALUES (@id, @project_id, @decision, @rationale, @constraints, @tradeoffs, @alternatives_considered, @failed_paths, @served_goal, @reversal_conditions, @confidence, @source, @timestamp, @provenance_event_id, @provenance_extraction_run_id)
   `).run({
     ...record,
     constraints: json.stringify(record.constraints),
@@ -537,7 +633,10 @@ function insertDecision(db: AppDb, projectId: string, draft: ExtractionDraft, it
 
 function insertConcept(db: AppDb, projectId: string, draft: ExtractionDraft, item: ExtractionDraftPayload["concepts"][number]) {
   const record = { ...item, id: id(), project_id: projectId, first_seen: now(), last_seen: now(), ...provenance(draft) };
-  db.prepare("INSERT INTO concept_nodes VALUES (@id, @project_id, @concept_name, @description, @weight, @related_concepts, @first_seen, @last_seen, @provenance_event_id, @provenance_extraction_run_id)").run({
+  db.prepare(`
+    INSERT INTO concept_nodes (id, project_id, concept_name, description, weight, related_concepts, first_seen, last_seen, provenance_event_id, provenance_extraction_run_id)
+    VALUES (@id, @project_id, @concept_name, @description, @weight, @related_concepts, @first_seen, @last_seen, @provenance_event_id, @provenance_extraction_run_id)
+  `).run({
     ...record,
     related_concepts: json.stringify(record.related_concepts)
   });
@@ -545,7 +644,10 @@ function insertConcept(db: AppDb, projectId: string, draft: ExtractionDraft, ite
 
 function insertBranch(db: AppDb, projectId: string, draft: ExtractionDraft, item: ExtractionDraftPayload["branches"][number]) {
   const record = { ...item, id: id(), project_id: projectId, timestamp: now(), ...provenance(draft) };
-  db.prepare("INSERT INTO branch_records VALUES (@id, @project_id, @branch_name, @description, @status, @reason_created, @current_summary, @linked_decisions, @timestamp, @provenance_event_id, @provenance_extraction_run_id)").run({
+  db.prepare(`
+    INSERT INTO branch_records (id, project_id, branch_name, description, status, reason_created, current_summary, linked_decisions, timestamp, provenance_event_id, provenance_extraction_run_id)
+    VALUES (@id, @project_id, @branch_name, @description, @status, @reason_created, @current_summary, @linked_decisions, @timestamp, @provenance_event_id, @provenance_extraction_run_id)
+  `).run({
     ...record,
     linked_decisions: json.stringify(record.linked_decisions)
   });
@@ -553,12 +655,18 @@ function insertBranch(db: AppDb, projectId: string, draft: ExtractionDraft, item
 
 function insertTask(db: AppDb, projectId: string, draft: ExtractionDraft, item: ExtractionDraftPayload["tasks"][number]) {
   const record = { ...item, id: id(), project_id: projectId, created_at: now(), updated_at: now(), ...provenance(draft) };
-  db.prepare("INSERT INTO task_records VALUES (@id, @project_id, @task, @status, @priority, @rationale, @linked_decision, @blocker_reason, @created_at, @updated_at, @provenance_event_id, @provenance_extraction_run_id)").run(record);
+  db.prepare(`
+    INSERT INTO task_records (id, project_id, task, status, priority, rationale, linked_decision, blocker_reason, created_at, updated_at, provenance_event_id, provenance_extraction_run_id)
+    VALUES (@id, @project_id, @task, @status, @priority, @rationale, @linked_decision, @blocker_reason, @created_at, @updated_at, @provenance_event_id, @provenance_extraction_run_id)
+  `).run(record);
 }
 
 function insertDrift(db: AppDb, projectId: string, draft: ExtractionDraft, item: ExtractionDraftPayload["driftWarnings"][number]) {
   const record = { ...item, id: id(), project_id: projectId, timestamp: now(), ...provenance(draft) };
-  db.prepare("INSERT INTO drift_warnings VALUES (@id, @project_id, @drift_type, @description, @severity, @evidence, @suggested_review, @timestamp, @provenance_event_id, @provenance_extraction_run_id)").run({
+  db.prepare(`
+    INSERT INTO drift_warnings (id, project_id, drift_type, description, severity, evidence, suggested_review, timestamp, provenance_event_id, provenance_extraction_run_id)
+    VALUES (@id, @project_id, @drift_type, @description, @severity, @evidence, @suggested_review, @timestamp, @provenance_event_id, @provenance_extraction_run_id)
+  `).run({
     ...record,
     evidence: json.stringify(record.evidence)
   });
@@ -573,7 +681,8 @@ function toEvent(row: Record<string, unknown>): ProjectEvent {
     source: String(row.source),
     timestamp: String(row.timestamp),
     related_decision_ids: json.parse(String(row.related_decision_ids ?? "[]"), []),
-    related_task_ids: json.parse(String(row.related_task_ids ?? "[]"), [])
+    related_task_ids: json.parse(String(row.related_task_ids ?? "[]"), []),
+    ...archiveMeta(row)
   };
 }
 
@@ -593,7 +702,8 @@ function toDecision(row: Record<string, unknown>): DecisionRecord {
     source: String(row.source),
     timestamp: String(row.timestamp),
     provenance_event_id: row.provenance_event_id ? String(row.provenance_event_id) : undefined,
-    provenance_extraction_run_id: row.provenance_extraction_run_id ? String(row.provenance_extraction_run_id) : undefined
+    provenance_extraction_run_id: row.provenance_extraction_run_id ? String(row.provenance_extraction_run_id) : undefined,
+    ...archiveMeta(row)
   };
 }
 
@@ -608,7 +718,8 @@ function toConcept(row: Record<string, unknown>): ConceptNode {
     first_seen: String(row.first_seen),
     last_seen: String(row.last_seen),
     provenance_event_id: row.provenance_event_id ? String(row.provenance_event_id) : undefined,
-    provenance_extraction_run_id: row.provenance_extraction_run_id ? String(row.provenance_extraction_run_id) : undefined
+    provenance_extraction_run_id: row.provenance_extraction_run_id ? String(row.provenance_extraction_run_id) : undefined,
+    ...archiveMeta(row)
   };
 }
 
@@ -624,7 +735,8 @@ function toBranch(row: Record<string, unknown>): BranchRecord {
     linked_decisions: json.parse(String(row.linked_decisions ?? "[]"), []),
     timestamp: String(row.timestamp),
     provenance_event_id: row.provenance_event_id ? String(row.provenance_event_id) : undefined,
-    provenance_extraction_run_id: row.provenance_extraction_run_id ? String(row.provenance_extraction_run_id) : undefined
+    provenance_extraction_run_id: row.provenance_extraction_run_id ? String(row.provenance_extraction_run_id) : undefined,
+    ...archiveMeta(row)
   };
 }
 
@@ -641,7 +753,8 @@ function toTask(row: Record<string, unknown>): TaskRecord {
     created_at: String(row.created_at),
     updated_at: String(row.updated_at),
     provenance_event_id: row.provenance_event_id ? String(row.provenance_event_id) : undefined,
-    provenance_extraction_run_id: row.provenance_extraction_run_id ? String(row.provenance_extraction_run_id) : undefined
+    provenance_extraction_run_id: row.provenance_extraction_run_id ? String(row.provenance_extraction_run_id) : undefined,
+    ...archiveMeta(row)
   };
 }
 
@@ -656,7 +769,8 @@ function toDrift(row: Record<string, unknown>): DriftWarning {
     suggested_review: String(row.suggested_review),
     timestamp: String(row.timestamp),
     provenance_event_id: row.provenance_event_id ? String(row.provenance_event_id) : undefined,
-    provenance_extraction_run_id: row.provenance_extraction_run_id ? String(row.provenance_extraction_run_id) : undefined
+    provenance_extraction_run_id: row.provenance_extraction_run_id ? String(row.provenance_extraction_run_id) : undefined,
+    ...archiveMeta(row)
   };
 }
 
@@ -698,7 +812,8 @@ function toFolderSnapshot(row: Record<string, unknown>): FolderSnapshot {
     tracked_extensions: json.parse(String(row.tracked_extensions ?? "[]"), []),
     summary: String(row.summary),
     files: json.parse(String(row.files ?? "[]"), []),
-    timestamp: String(row.timestamp)
+    timestamp: String(row.timestamp),
+    ...archiveMeta(row)
   };
 }
 
@@ -710,7 +825,8 @@ function toProjectCheck(row: Record<string, unknown>): ProjectCheck {
     check_type: String(row.check_type) as ProjectCheck["check_type"],
     source: String(row.source),
     confidence: Number(row.confidence),
-    last_seen: String(row.last_seen)
+    last_seen: String(row.last_seen),
+    ...archiveMeta(row)
   };
 }
 
@@ -723,7 +839,8 @@ function toProjectSignal(row: Record<string, unknown>): ProjectSignal {
     description: String(row.description),
     severity: Number(row.severity),
     source: String(row.source),
-    timestamp: String(row.timestamp)
+    timestamp: String(row.timestamp),
+    ...archiveMeta(row)
   };
 }
 
@@ -746,6 +863,48 @@ function toWorkflowRun(row: Record<string, unknown>): WorkflowRun {
     created_at: String(row.created_at),
     updated_at: String(row.updated_at),
     accepted_at: row.accepted_at ? String(row.accepted_at) : undefined,
-    rejected_at: row.rejected_at ? String(row.rejected_at) : undefined
+    rejected_at: row.rejected_at ? String(row.rejected_at) : undefined,
+    ...archiveMeta(row)
   };
+}
+
+function archiveMeta(row: Record<string, unknown>): ArchiveMeta {
+  return {
+    archived_at: row.archived_at ? String(row.archived_at) : undefined,
+    archived_reason: row.archived_reason ? String(row.archived_reason) : undefined
+  };
+}
+
+function allEvents(db: AppDb, projectId: string) { return mapRows(db, "SELECT * FROM project_events WHERE project_id = ? ORDER BY timestamp DESC", projectId, toEvent); }
+function allDecisions(db: AppDb, projectId: string) { return mapRows(db, "SELECT * FROM decision_records WHERE project_id = ? ORDER BY timestamp DESC", projectId, toDecision); }
+function allConcepts(db: AppDb, projectId: string) { return mapRows(db, "SELECT * FROM concept_nodes WHERE project_id = ? ORDER BY weight DESC, last_seen DESC", projectId, toConcept); }
+function allBranches(db: AppDb, projectId: string) { return mapRows(db, "SELECT * FROM branch_records WHERE project_id = ? ORDER BY timestamp DESC", projectId, toBranch); }
+function allTasks(db: AppDb, projectId: string) { return mapRows(db, "SELECT * FROM task_records WHERE project_id = ? ORDER BY status, priority DESC, updated_at DESC", projectId, toTask); }
+function allDrift(db: AppDb, projectId: string) { return mapRows(db, "SELECT * FROM drift_warnings WHERE project_id = ? ORDER BY severity DESC, timestamp DESC", projectId, toDrift); }
+function allSnapshots(db: AppDb, projectId: string) { return mapRows(db, "SELECT * FROM folder_snapshots WHERE project_id = ? ORDER BY timestamp DESC", projectId, toFolderSnapshot); }
+function allChecks(db: AppDb, projectId: string) { return mapRows(db, "SELECT * FROM project_checks WHERE project_id = ? ORDER BY check_type, confidence DESC, command", projectId, toProjectCheck); }
+function allSignals(db: AppDb, projectId: string) { return mapRows(db, "SELECT * FROM project_signals WHERE project_id = ? ORDER BY severity DESC, timestamp DESC", projectId, toProjectSignal); }
+function allWorkflowRuns(db: AppDb, projectId: string) { return mapRows(db, "SELECT * FROM workflow_runs WHERE project_id = ? ORDER BY created_at DESC", projectId, toWorkflowRun); }
+
+function statusOf(item: ArchiveMeta): MemoryItem["status"] {
+  return item.archived_at ? "archived" : "active";
+}
+
+function baseMemory(item: ArchiveMeta, id: string, type: MemoryRecordType, title: string, body: string, source: string, timestamp: string, provenance?: string): MemoryItem {
+  return { id, type, title, body, source, timestamp, status: statusOf(item), archived_at: item.archived_at, archived_reason: item.archived_reason, provenance };
+}
+
+function eventMemory(item: ProjectEvent) { return baseMemory(item, item.id, "event", item.summary, item.event_type, item.source, item.timestamp); }
+function decisionMemory(item: DecisionRecord) { return baseMemory(item, item.id, "decision", item.decision, item.rationale, item.source, item.timestamp, item.provenance_event_id ?? item.provenance_extraction_run_id); }
+function conceptMemory(item: ConceptNode) { return baseMemory(item, item.id, "concept", item.concept_name, item.description, `weight:${item.weight}`, item.last_seen, item.provenance_event_id ?? item.provenance_extraction_run_id); }
+function branchMemory(item: BranchRecord) { return baseMemory(item, item.id, "branch", item.branch_name, item.current_summary || item.description, item.status, item.timestamp, item.provenance_event_id ?? item.provenance_extraction_run_id); }
+function taskMemory(item: TaskRecord) { return baseMemory(item, item.id, "task", item.task, item.rationale || item.blocker_reason, item.status, item.updated_at, item.provenance_event_id ?? item.provenance_extraction_run_id); }
+function driftMemory(item: DriftWarning) { return baseMemory(item, item.id, "drift", item.drift_type, item.description, `severity:${item.severity}`, item.timestamp, item.provenance_event_id ?? item.provenance_extraction_run_id); }
+function snapshotMemory(item: FolderSnapshot) { return baseMemory(item, item.id, "snapshot", item.folder_path, item.summary, `${item.source} · ${item.file_count} files`, item.timestamp); }
+function checkMemory(item: ProjectCheck) { return baseMemory(item, item.id, "check", item.command, `${item.check_type} check`, item.source, item.last_seen); }
+function signalMemory(item: ProjectSignal) { return baseMemory(item, item.id, "signal", item.label, item.description, item.signal_type, item.timestamp); }
+function workflowMemory(item: WorkflowRun) { return baseMemory(item, item.id, "workflow", item.module_id, item.output.summary, item.status, item.updated_at); }
+
+function sortMemory(a: MemoryItem, b: MemoryItem) {
+  return b.timestamp.localeCompare(a.timestamp);
 }

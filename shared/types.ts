@@ -1,6 +1,12 @@
 export type ProjectStatus = "active" | "paused" | "complete" | "abandoned";
 export type BranchStatus = "active" | "unresolved" | "abandoned" | "merged" | "paused";
 export type TaskStatus = "active" | "paused" | "blocked" | "complete" | "abandoned";
+export type MemoryRecordType = "event" | "decision" | "concept" | "branch" | "task" | "drift" | "snapshot" | "check" | "signal" | "workflow";
+
+export interface ArchiveMeta {
+  archived_at?: string;
+  archived_reason?: string;
+}
 
 export interface Project {
   id: string;
@@ -16,7 +22,7 @@ export interface Project {
   tags: string[];
 }
 
-export interface ProjectEvent {
+export interface ProjectEvent extends ArchiveMeta {
   id: string;
   project_id: string;
   event_type: string;
@@ -27,7 +33,7 @@ export interface ProjectEvent {
   related_task_ids: string[];
 }
 
-export interface DecisionRecord {
+export interface DecisionRecord extends ArchiveMeta {
   id: string;
   project_id: string;
   decision: string;
@@ -45,7 +51,7 @@ export interface DecisionRecord {
   provenance_extraction_run_id?: string;
 }
 
-export interface ConceptNode {
+export interface ConceptNode extends ArchiveMeta {
   id: string;
   project_id: string;
   concept_name: string;
@@ -58,7 +64,7 @@ export interface ConceptNode {
   provenance_extraction_run_id?: string;
 }
 
-export interface BranchRecord {
+export interface BranchRecord extends ArchiveMeta {
   id: string;
   project_id: string;
   branch_name: string;
@@ -72,7 +78,7 @@ export interface BranchRecord {
   provenance_extraction_run_id?: string;
 }
 
-export interface TaskRecord {
+export interface TaskRecord extends ArchiveMeta {
   id: string;
   project_id: string;
   task: string;
@@ -87,7 +93,7 @@ export interface TaskRecord {
   provenance_extraction_run_id?: string;
 }
 
-export interface DriftWarning {
+export interface DriftWarning extends ArchiveMeta {
   id: string;
   project_id: string;
   drift_type: string;
@@ -121,7 +127,7 @@ export interface FolderSnapshotFile {
   excerpt?: string;
 }
 
-export interface FolderSnapshot {
+export interface FolderSnapshot extends ArchiveMeta {
   id: string;
   project_id: string;
   folder_path: string;
@@ -142,7 +148,7 @@ export interface FileSnapshot {
   excerpt?: string;
 }
 
-export interface ProjectCheck {
+export interface ProjectCheck extends ArchiveMeta {
   id: string;
   project_id: string;
   command: string;
@@ -152,7 +158,7 @@ export interface ProjectCheck {
   last_seen: string;
 }
 
-export interface ProjectSignal {
+export interface ProjectSignal extends ArchiveMeta {
   id: string;
   project_id: string;
   signal_type: "documentation" | "entrypoint" | "architecture" | "why-layer" | "stability-risk" | "stack";
@@ -227,10 +233,38 @@ export interface ContinuityPacket {
     event_count: number;
     decision_count: number;
     folder_snapshot_count: number;
+    archived_memory_count?: number;
     latest_event_timestamp?: string;
     latest_snapshot_timestamp?: string;
   };
   approximate_tokens: number;
+}
+
+export interface MemoryItem {
+  id: string;
+  type: MemoryRecordType;
+  title: string;
+  body: string;
+  source: string;
+  timestamp: string;
+  status: "active" | "pending" | "archived";
+  archived_at?: string;
+  archived_reason?: string;
+  provenance?: string;
+}
+
+export interface ProjectMemory {
+  project_id: string;
+  generated_at: string;
+  active: MemoryItem[];
+  pending: MemoryItem[];
+  archived: MemoryItem[];
+  counts: {
+    active: number;
+    pending: number;
+    archived: number;
+    sources: number;
+  };
 }
 
 export interface RecentChangesSummary {
@@ -310,7 +344,7 @@ export interface WorkflowOutput {
   };
 }
 
-export interface WorkflowRun {
+export interface WorkflowRun extends ArchiveMeta {
   id: string;
   project_id: string;
   module_id: string;
@@ -368,4 +402,5 @@ export interface ProjectOverview {
   checks: ProjectCheck[];
   signals: ProjectSignal[];
   workflowRuns: WorkflowRun[];
+  archived_memory_count?: number;
 }

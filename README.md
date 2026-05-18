@@ -8,6 +8,7 @@ Continuity Layer tracks not just what changed, but why it changed: decisions, br
 
 - A standalone local web app and API service.
 - A SQLite-backed memory/coherence layer for complex projects.
+- A visible Memory tab for active, pending, archived, and sourced project memory.
 - A project discovery tool that can scan folders, detect checks, and create reviewable project memory drafts.
 - A continuity-aware workflow substrate for developer workflows like PR review, documentation review, and refactor tracking.
 - A universal helper for software builds, research, writing/worldbuilding, startups, and other evolving systems.
@@ -125,6 +126,12 @@ The first modules are:
 
 These are not separate agents. They do not maintain their own memory, call external services, run discovered commands, or mutate project files. Each run produces suggested guidance first: review comments, documentation drafts, refactor recommendations, or proposed patch text. After a human or AI reviewer approves the run, Continuity Layer records it as implementation guidance with provenance. Humans or AI agents can then use that approved guidance to implement fixes explicitly.
 
+## Memory And Archive
+
+The Memory tab shows what Continuity Layer is actively remembering: summary sources, decisions, branches, tasks, drift risks, concepts, workflow/audit runs, checks, signals, snapshots, pending drafts, and archived records.
+
+Archive is soft and reversible. Archiving hides a record from active overview lists and continuity packets, but keeps the historical record available in Archived Memory and exports. It never deletes or modifies imported project files.
+
 ## For AI Agents
 
 Continuity Layer is designed to help humans and AI agents stop re-explaining the same project over and over. It provides shared continuity memory for current state, recent changes, relevant decisions, detected checks, drift risks, and review-safe updates.
@@ -189,6 +196,7 @@ High-value endpoints:
 
 - `POST /api/project-discovery/scan`
 - `POST /api/project-discovery/track`
+- `GET /api/projects/:id/memory`
 - `GET /api/projects/:id/context-packet?budget=small|medium|large`
 - `POST /api/projects/:id/agent-updates`
 - `GET /api/workflows/modules`

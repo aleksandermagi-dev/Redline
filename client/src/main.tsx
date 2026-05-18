@@ -1,23 +1,24 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { createRoot } from "react-dom/client";
-import type { ExtractionDraft, Project, ProjectCandidate, ProjectDiscoveryScanResult, ProjectDiscoveryWarning, ProjectImportResult, ProjectOverview, WorkflowAuditLane, WorkflowAuditPreset, WorkflowModuleDefinition, WorkflowRun } from "../../shared/types";
+import type { BenchmarkProfile, ContinuityPacket, ExtractionDraft, MemoryItem, MemoryRecordType, Project, ProjectCandidate, ProjectDiscoveryScanResult, ProjectDiscoveryWarning, ProjectImportResult, ProjectMemory, ProjectOverview, WorkflowAuditLane, WorkflowAuditPreset, WorkflowModuleDefinition, WorkflowRun } from "../../shared/types";
 import { api, chooseNativeProjectFolder, isTauriRuntime } from "./dataClient";
 import { browserFileToPayload, prepareBrowserFolderPayload, selectedFolderName } from "./filePayload";
 import "./styles.css";
 
-const tabs = ["Overview", "Project Health", "Workflows", "Timeline / History", "Decisions / Why", "Branches", "Tasks", "Drift / Contradictions", "Connected Ideas", "Reports", "Settings / Integrations"];
+const tabs = ["Overview", "Memory", "Project Health", "Workflows", "Timeline / History", "Decisions / Why", "Branches", "Tasks", "Drift / Contradictions", "Connected Ideas", "Reports", "Settings / Integrations"];
 
 function App() {
   const [projects, setProjects] = useState<Project[]>([]);
   const [selectedId, setSelectedId] = useState<string>("");
   const [overview, setOverview] = useState<ProjectOverview | null>(null);
+  const [memory, setMemory] = useState<ProjectMemory | null>(null);
   const [activeTab, setActiveTab] = useState(tabs[0]);
   const [newProject, setNewProject] = useState({ name: "", description: "", category: "software" });
   const [note, setNote] = useState("");
   const [folderPath, setFolderPath] = useState("");
   const [folderSelectionStatus, setFolderSelectionStatus] = useState("No folder snapshot selected yet.");
   const [scanRootPath, setScanRootPath] = useState("");
-  const [scanStatus, setScanStatus] = useState("No project scan started yet.");
+  const [scanStatus, setScanStatus] = useState("Choose a project folder, single file, or local path. Continuity Layer will scan it and show what it found before anything becomes project memory.");
   const [candidates, setCandidates] = useState<ProjectCandidate[]>([]);
   const [scanWarnings, setScanWarnings] = useState<ProjectDiscoveryWarning[]>([]);
   const [expandedCandidates, setExpandedCandidates] = useState<Set<string>>(new Set());
@@ -27,7 +28,12 @@ function App() {
   const [workflowValidationReport, setWorkflowValidationReport] = useState("");
   const [workflowLane, setWorkflowLane] = useState<WorkflowAuditLane>("general");
   const [workflowPreset, setWorkflowPreset] = useState<WorkflowAuditPreset>("universal");
-  const [workflowStatus, setWorkflowStatus] = useState("Workflow outputs are suggested fixes until reviewed.");
+  const [workflowStatus, setWorkflowStatus] = useState("Choose a workflow and provide context. Continuity Layer will create reviewed guidance; it will not change project files.");
+  const [workflowRunning, setWorkflowRunning] = useState(false);
+  const [memoryStatusFilter, setMemoryStatusFilter] = useState<"active" | "archived" | "all">("active");
+  const [memoryTypeFilter, setMemoryTypeFilter] = useState<"all" | MemoryRecordType>("all");
+  const [memorySearch, setMemorySearch] = useState("");
+  const [reportPreview, setReportPreview] = useState<{ title: string; content: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
@@ -40,8 +46,13 @@ function App() {
   }
 
   async function refreshOverview(id = selectedId) {
-    if (!id) return setOverview(null);
+    if (!id) {
+      setOverview(null);
+      setMemory(null);
+      return;
+    }
     setOverview(await api<ProjectOverview>(`/api/projects/${id}/overview`));
+    setMemory(await api<ProjectMemory>(`/api/projects/${id}/memory`));
   }
 
   useEffect(() => {
@@ -83,6 +94,7 @@ function App() {
       const nextId = items[0]?.id ?? "";
       setSelectedId(nextId);
       if (!nextId) setOverview(null);
+      if (!nextId) setMemory(null);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not delete project");
     } finally {
@@ -111,8 +123,8 @@ function App() {
     setBusy(true);
     setError("");
     try {
-      const next = await api<ProjectOverview>(`/api/projects/${overview.project.id}/extractions/${draft.run_id}/accept`, { method: "POST", body: JSON.stringify({}) });
-      setOverview(next);
+      await api<ProjectOverview>(`/api/projects/${overview.project.id}/extractions/${draft.run_id}/accept`, { method: "POST", body: JSON.stringify({}) });
+      await refreshOverview(overview.project.id);
       await refreshProjects(overview.project.id);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not accept draft");
@@ -142,7 +154,7 @@ function App() {
     if (!file) return;
     setBusy(true);
     setError("");
-    setScanStatus(`Importing ${file.name}...`);
+    setScanStatus(`Reading ${file.name}. I will summarize the file, look for useful checks, and create a draft for review.`);
     try {
       const payloadFile = await browserFileToPayload(file);
       const result = await api<ProjectImportResult>("/api/projects/from-file", {
@@ -157,10 +169,10 @@ function App() {
       await refreshProjects(result.project.id);
       setSelectedId(result.project.id);
       setActiveTab("Project Health");
-      setScanStatus(`Created ${result.project.name} from ${file.name}. Review draft created.`);
+      setScanStatus(`Created ${result.project.name} from ${file.name}. I found enough context to start tracking it; review the draft before saving any suggested memory.`);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not add file");
-      setScanStatus("Add Single File did not complete.");
+      setScanStatus("Single file import did not complete. Pick a README, docs file, config file, or source entrypoint and try again.");
     } finally {
       setBusy(false);
     }
@@ -172,15 +184,15 @@ function App() {
     setError("");
     setCandidates([]);
     setScanWarnings([]);
-    setScanStatus(`Scanning ${scanRootPath.trim()} for projects...`);
+    setScanStatus(`Scanning ${scanRootPath.trim()}. I am looking for README files, configs, source entrypoints, and validation commands.`);
     try {
       const response = await api<ProjectDiscoveryScanResult>("/api/project-discovery/scan", { method: "POST", body: JSON.stringify({ rootPath: scanRootPath }) });
       setCandidates(response.candidates);
       setScanWarnings(response.warnings);
-      setScanStatus(response.candidates.length ? `Found ${response.candidates.length} project candidate${response.candidates.length === 1 ? "" : "s"}.` : "No trackable projects found.");
+      setScanStatus(response.candidates.length ? `Found ${response.candidates.length} possible project${response.candidates.length === 1 ? "" : "s"}. Review the evidence below, then click Track project for the one you want.` : "I did not find a strong project root here. Try the repository root, a parent folder, or a README/config file.");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not scan for projects");
-      setScanStatus("Project scan failed.");
+      setScanStatus("Project scan failed. Check that the path is readable, then try the project root or a smaller parent folder.");
     } finally {
       setBusy(false);
     }
@@ -194,14 +206,14 @@ function App() {
     setScanWarnings([]);
     const selected = Array.from(files);
     const folderName = selectedFolderName(selected);
-    setScanStatus(`Scanning ${folderName} for projects...`);
+    setScanStatus(`Scanning ${folderName}. I am reading the most useful files first and skipping large generated files.`);
     try {
       const prepared = await prepareBrowserFolderPayload(selected);
       const response = await api<ProjectDiscoveryScanResult>("/api/project-discovery/scan", { method: "POST", body: JSON.stringify({ folderName, files: prepared.files }) });
       setCandidates(response.candidates);
       setScanWarnings(response.warnings);
       const skipped = prepared.skippedCount ? ` Skipped or capped ${prepared.skippedCount} large/low-priority file${prepared.skippedCount === 1 ? "" : "s"}.` : "";
-      setScanStatus(response.candidates.length ? `Found ${response.candidates.length} project candidate${response.candidates.length === 1 ? "" : "s"} in ${folderName}.${skipped}` : `No trackable projects found in ${folderName}.${skipped}`);
+      setScanStatus(response.candidates.length ? `Found ${response.candidates.length} possible project${response.candidates.length === 1 ? "" : "s"} in ${folderName}.${skipped} Review the cards below, then track the right one.` : `I did not find a strong project root in ${folderName}.${skipped} Try selecting the repository root or a README/config file.`);
     } catch (err) {
       const message = err instanceof Error ? err.message : "Could not scan selected folder";
       setError(message);
@@ -217,22 +229,22 @@ function App() {
     setError("");
     setCandidates([]);
     setScanWarnings([]);
-    setScanStatus("Opening folder picker...");
+    setScanStatus("Opening the folder picker. After you choose a folder, I will scan it and show candidates before tracking anything.");
     try {
       const selectedPath = await chooseNativeProjectFolder();
       if (!selectedPath) {
-        setScanStatus("No folder selected.");
+        setScanStatus("No folder selected. Choose Add Project Folder when you are ready to scan a project.");
         return;
       }
       setScanRootPath(selectedPath);
-      setScanStatus(`Scanning selected folder ${selectedPath}...`);
+      setScanStatus(`Scanning ${selectedPath}. I am checking docs, configs, source files, and validation commands.`);
       const response = await api<ProjectDiscoveryScanResult>("/api/project-discovery/scan", { method: "POST", body: JSON.stringify({ rootPath: selectedPath }) });
       setCandidates(response.candidates);
       setScanWarnings(response.warnings);
-      setScanStatus(response.candidates.length ? `Found ${response.candidates.length} project candidate${response.candidates.length === 1 ? "" : "s"} from the selected folder.` : "No trackable projects found in the selected folder.");
+      setScanStatus(response.candidates.length ? `Found ${response.candidates.length} possible project${response.candidates.length === 1 ? "" : "s"} from the selected folder. Review the evidence below, then track the right one.` : "I did not find a strong project root in that folder. Try the repo root or a folder with a README/config file.");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not scan selected folder");
-      setScanStatus("Native folder scan failed.");
+      setScanStatus("Native folder scan failed. The folder may be unreadable, missing, or too large for this pass.");
     } finally {
       setBusy(false);
     }
@@ -241,16 +253,16 @@ function App() {
   async function trackCandidate(candidate: ProjectCandidate) {
     setBusy(true);
     setError("");
-    setScanStatus(`Tracking ${candidate.name}...`);
+    setScanStatus(`Tracking ${candidate.name}. I am creating the project shell, saving the folder snapshot, and preparing a review draft.`);
     try {
       const result = await api<ProjectImportResult>("/api/project-discovery/track", { method: "POST", body: JSON.stringify({ candidate }) });
       await refreshProjects(result.project.id);
       setSelectedId(result.project.id);
       setActiveTab("Project Health");
-      setScanStatus(`Tracking ${result.project.name}. Review draft and detected checks are ready.`);
+      setScanStatus(`${result.project.name} is now tracked. I saved the snapshot and detected checks; review the draft before accepting suggested memory.`);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not track project");
-      setScanStatus("Track project did not complete.");
+      setScanStatus("Track project did not complete. The source files were not changed; you can retry from the candidate card.");
     } finally {
       setBusy(false);
     }
@@ -269,16 +281,16 @@ function App() {
     if (!overview || !folderPath.trim()) return;
     setBusy(true);
     setError("");
-    setFolderSelectionStatus(`Scanning ${folderPath.trim()}...`);
+    setFolderSelectionStatus(`Scanning ${folderPath.trim()}. I will add a snapshot and prepare suggested memory for review.`);
     try {
       await api(`/api/projects/${overview.project.id}/folder-snapshots`, { method: "POST", body: JSON.stringify({ folderPath }) });
       await refreshOverview(overview.project.id);
       await refreshProjects(overview.project.id);
       setActiveTab("Settings / Integrations");
-      setFolderSelectionStatus(`Scanned ${folderPath.trim()} and created a review draft.`);
+      setFolderSelectionStatus(`Scanned ${folderPath.trim()}. I saved the snapshot and created a draft you can review before accepting.`);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not scan folder");
-      setFolderSelectionStatus("Folder scan did not complete.");
+      setFolderSelectionStatus("Folder scan did not complete. No source files were changed; check the path and try again.");
     } finally {
       setBusy(false);
     }
@@ -287,8 +299,9 @@ function App() {
   async function runWorkflow() {
     if (!overview) return;
     setBusy(true);
+    setWorkflowRunning(true);
     setError("");
-    setWorkflowStatus("Running continuity workflow...");
+    setWorkflowStatus("Running the workflow. I am reading the supplied context and turning it into reviewable guidance only.");
     try {
       const body = selectedWorkflow === "pr-reviewer"
         ? { patch: workflowInput }
@@ -299,11 +312,13 @@ function App() {
             : { context: workflowInput };
       const run = await api<WorkflowRun>(`/api/projects/${overview.project.id}/workflows/${selectedWorkflow}/run`, { method: "POST", body: JSON.stringify(body) });
       await refreshOverview(overview.project.id);
-      setWorkflowStatus(`${run.module_id} created suggested guidance for review.`);
+      setWorkflowStatus(`${run.module_id} created suggested guidance. Review it below; accepting records the guidance but does not edit project files.`);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not run workflow");
-      setWorkflowStatus("Workflow run failed.");
+      const message = err instanceof Error ? err.message : "Could not run workflow";
+      setError(message);
+      setWorkflowStatus(`${message} No memory or project files were changed.`);
     } finally {
+      setWorkflowRunning(false);
       setBusy(false);
     }
   }
@@ -315,8 +330,9 @@ function App() {
     try {
       const next = await api<ProjectOverview>(`/api/projects/${overview.project.id}/workflows/runs/${run.id}/accept`, { method: "POST", body: JSON.stringify({}) });
       setOverview(next);
+      setMemory(await api<ProjectMemory>(`/api/projects/${overview.project.id}/memory`));
       await refreshProjects(overview.project.id);
-      setWorkflowStatus(`${run.module_id} approved as implementation guidance and recorded in continuity memory.`);
+      setWorkflowStatus(`${run.module_id} is approved as guidance and recorded in continuity memory. It still did not edit source files.`);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not accept workflow");
     } finally {
@@ -331,9 +347,57 @@ function App() {
     try {
       await api<WorkflowRun>(`/api/projects/${overview.project.id}/workflows/runs/${run.id}/reject`, { method: "POST", body: JSON.stringify({ reason: "Rejected from dashboard review." }) });
       await refreshOverview(overview.project.id);
-      setWorkflowStatus(`${run.module_id} rejected and preserved for provenance.`);
+      setWorkflowStatus(`${run.module_id} was rejected. I kept the run in history so the reasoning trail is still visible.`);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not reject workflow");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function archiveMemory(item: MemoryItem) {
+    if (!overview) return;
+    setBusy(true);
+    setError("");
+    try {
+      const next = await api<ProjectMemory>(`/api/projects/${overview.project.id}/memory/${item.type}/${item.id}/archive`, { method: "POST", body: JSON.stringify({ reason: "Archived from Memory tab." }) });
+      setMemory(next);
+      await refreshOverview(overview.project.id);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not archive memory");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function restoreMemory(item: MemoryItem) {
+    if (!overview) return;
+    setBusy(true);
+    setError("");
+    try {
+      const next = await api<ProjectMemory>(`/api/projects/${overview.project.id}/memory/${item.type}/${item.id}/restore`, { method: "POST", body: JSON.stringify({}) });
+      setMemory(next);
+      await refreshOverview(overview.project.id);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not restore memory");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function showReport(title: string, path: string) {
+    setBusy(true);
+    setError("");
+    try {
+      const result = await api<unknown>(path);
+      const content = typeof result === "string"
+        ? result
+        : typeof result === "object" && result && "content" in result && typeof (result as { content?: unknown }).content === "string"
+          ? String((result as { content: string }).content)
+          : JSON.stringify(result, null, 2);
+      setReportPreview({ title, content });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not load report");
     } finally {
       setBusy(false);
     }
@@ -346,18 +410,18 @@ function App() {
     const folderName = selectedFolderName(selected);
     setBusy(true);
     setError("");
-    setFolderSelectionStatus(`Importing ${selectedCount} file${selectedCount === 1 ? "" : "s"} from ${folderName}...`);
+    setFolderSelectionStatus(`Reading ${selectedCount} selected file${selectedCount === 1 ? "" : "s"} from ${folderName}. I will keep useful excerpts and skip files that are too large or low-value.`);
     try {
       const prepared = await prepareBrowserFolderPayload(selected);
       await api(`/api/projects/${overview.project.id}/folder-snapshots`, { method: "POST", body: JSON.stringify({ folderName, files: prepared.files }) });
       await refreshOverview(overview.project.id);
       await refreshProjects(overview.project.id);
       setActiveTab("Settings / Integrations");
-      setFolderSelectionStatus(`Imported ${prepared.files.length} prioritized file${prepared.files.length === 1 ? "" : "s"} from ${folderName}. ${prepared.skippedCount ? `${prepared.skippedCount} file${prepared.skippedCount === 1 ? "" : "s"} skipped or capped. ` : ""}Review draft created.`);
+      setFolderSelectionStatus(`Imported ${prepared.files.length} prioritized file${prepared.files.length === 1 ? "" : "s"} from ${folderName}. ${prepared.skippedCount ? `${prepared.skippedCount} file${prepared.skippedCount === 1 ? "" : "s"} skipped or capped. ` : ""}I created a draft for review before saving suggested memory.`);
     } catch (err) {
       const message = err instanceof Error ? err.message : "Could not import selected folder";
       setError(message);
-      setFolderSelectionStatus(message.includes("request entity too large") ? "Selected folder is too large for one browser upload. Try scanning a local path or selecting fewer files." : "Folder selection did not import.");
+      setFolderSelectionStatus(message.includes("request entity too large") ? "Selected folder is too large for one browser upload. Try scanning a local path or selecting fewer files." : "Folder selection did not import. No source files were changed.");
     } finally {
       setBusy(false);
     }
@@ -399,6 +463,7 @@ function App() {
             <p className="eyebrow">Project onboarding</p>
             <h3>Add a project folder or single file</h3>
             <p className="muted">Build shared project memory for humans and AI agents: scan a project, track decisions and drift, then hand assistants compact continuity packets instead of re-explaining the whole project.</p>
+            <p className="helperText">Pick a folder or file first. Continuity Layer will inspect it, explain what it found, and wait for you before saving suggested project memory.</p>
           </div>
           <div className="launchTrust">
             <span>Local-first SQLite memory</span>
@@ -497,7 +562,7 @@ function App() {
             <section className="intake">
               <textarea value={note} onChange={(event) => setNote(event.target.value)} placeholder="Paste a project summary, update, chat log excerpt, repo note, or decision context..." />
               <div className="intakeActions">
-                <span>AI extraction creates drafts. Durable state changes only after review.</span>
+                <span>I will read this update, suggest memory changes, and wait for review before saving them.</span>
                 <button onClick={submitUpdate} disabled={busy || !note.trim()}>Extract update</button>
               </div>
             </section>
@@ -516,6 +581,7 @@ function App() {
             <TabContent
               tab={activeTab}
               overview={overview}
+              memory={memory}
               onGenerateHealth={generateHealth}
               onScanLocalPath={scanLocalPath}
               onUploadBrowserFolder={uploadBrowserFolder}
@@ -534,9 +600,20 @@ function App() {
               workflowPreset={workflowPreset}
               setWorkflowPreset={setWorkflowPreset}
               workflowStatus={workflowStatus}
+              workflowRunning={workflowRunning}
               onRunWorkflow={runWorkflow}
               onAcceptWorkflow={acceptWorkflow}
               onRejectWorkflow={rejectWorkflow}
+              onArchiveMemory={archiveMemory}
+              onRestoreMemory={restoreMemory}
+              memoryStatusFilter={memoryStatusFilter}
+              setMemoryStatusFilter={setMemoryStatusFilter}
+              memoryTypeFilter={memoryTypeFilter}
+              setMemoryTypeFilter={setMemoryTypeFilter}
+              memorySearch={memorySearch}
+              setMemorySearch={setMemorySearch}
+              reportPreview={reportPreview}
+              onShowReport={showReport}
               busy={busy}
             />
           </>
@@ -609,6 +686,7 @@ function CandidateCard({
 function TabContent({
   tab,
   overview,
+  memory,
   onGenerateHealth,
   onScanLocalPath,
   onUploadBrowserFolder,
@@ -627,13 +705,25 @@ function TabContent({
   workflowPreset,
   setWorkflowPreset,
   workflowStatus,
+  workflowRunning,
   onRunWorkflow,
   onAcceptWorkflow,
   onRejectWorkflow,
+  onArchiveMemory,
+  onRestoreMemory,
+  memoryStatusFilter,
+  setMemoryStatusFilter,
+  memoryTypeFilter,
+  setMemoryTypeFilter,
+  memorySearch,
+  setMemorySearch,
+  reportPreview,
+  onShowReport,
   busy
 }: {
   tab: string;
   overview: ProjectOverview;
+  memory: ProjectMemory | null;
   onGenerateHealth: () => void;
   onScanLocalPath: () => void;
   onUploadBrowserFolder: (files: FileList | null) => void;
@@ -652,9 +742,20 @@ function TabContent({
   workflowPreset: WorkflowAuditPreset;
   setWorkflowPreset: (value: WorkflowAuditPreset) => void;
   workflowStatus: string;
+  workflowRunning: boolean;
   onRunWorkflow: () => void;
   onAcceptWorkflow: (run: WorkflowRun) => void;
   onRejectWorkflow: (run: WorkflowRun) => void;
+  onArchiveMemory: (item: MemoryItem) => void;
+  onRestoreMemory: (item: MemoryItem) => void;
+  memoryStatusFilter: "active" | "archived" | "all";
+  setMemoryStatusFilter: (value: "active" | "archived" | "all") => void;
+  memoryTypeFilter: "all" | MemoryRecordType;
+  setMemoryTypeFilter: (value: "all" | MemoryRecordType) => void;
+  memorySearch: string;
+  setMemorySearch: (value: string) => void;
+  reportPreview: { title: string; content: string } | null;
+  onShowReport: (title: string, path: string) => void;
   busy: boolean;
 }) {
   if (tab === "Overview") {
@@ -665,6 +766,20 @@ function TabContent({
       <h4>Recent Changes</h4>
       <List items={overview.events.slice(0, 4).map((event) => event.summary)} empty="No updates yet." />
     </Panel>;
+  }
+  if (tab === "Memory") {
+    return <MemoryPanel
+      memory={memory}
+      statusFilter={memoryStatusFilter}
+      setStatusFilter={setMemoryStatusFilter}
+      typeFilter={memoryTypeFilter}
+      setTypeFilter={setMemoryTypeFilter}
+      search={memorySearch}
+      setSearch={setMemorySearch}
+      onArchive={onArchiveMemory}
+      onRestore={onRestoreMemory}
+      busy={busy}
+    />;
   }
   if (tab === "Project Health") {
     const report = overview.latestHealthReport;
@@ -705,6 +820,7 @@ function TabContent({
         <div>
           <h4>{selected?.name ?? "Workflow"}</h4>
           <p className="muted">Required context: {selected?.required_context.join(", ") ?? "context"}. Review required: {selected?.review_required ? "yes" : "yes"}.</p>
+          <p className="helperText">This workflow reads the context you provide, writes a reviewable report, and leaves your project files alone. Systems Auditor can also use tracked project evidence like checks, health reports, signals, and folder snapshots.</p>
         </div>
         {isAuditor && (
           <div className="auditorControls">
@@ -742,8 +858,8 @@ function TabContent({
           placeholder={selectedWorkflow === "refactor-tracker" ? "Optional note. Refactor Tracker uses tracked folder snapshots." : isAuditor ? "Optional extra code/context after validation report..." : "Paste a diff, patch, change summary, or local context..."}
         />
         <div className="intakeActions">
-          <span>{workflowStatus}</span>
-          <button onClick={onRunWorkflow} disabled={busy || (selectedWorkflow !== "refactor-tracker" && !isAuditor && !workflowInput.trim())}>Run workflow</button>
+          <span className={workflowRunning ? "runningStatus" : ""}>{workflowRunning && <span className="spinner" aria-hidden="true" />}{workflowStatus}</span>
+          <button onClick={onRunWorkflow} disabled={busy || workflowRunning || (selectedWorkflow !== "refactor-tracker" && !isAuditor && !workflowInput.trim())}>{workflowRunning ? "Running..." : "Run workflow"}</button>
         </div>
       </section>
       <h4>Workflow Runs</h4>
@@ -792,20 +908,22 @@ function TabContent({
   if (tab === "Drift / Contradictions") return <Panel title="Drift / Contradictions"><RecordList items={overview.driftWarnings.map((item) => ({ title: item.drift_type, meta: `severity ${item.severity}`, body: `${item.description} ${item.suggested_review}` }))} /></Panel>;
   if (tab === "Connected Ideas") return <Panel title="Connected Ideas"><RecordList items={overview.concepts.map((item) => ({ title: item.concept_name, meta: `weight ${item.weight}`, body: item.description }))} /><p className="muted">Cross-project linking is prepared but disabled in v1 unless explicitly approved later.</p></Panel>;
   if (tab === "Reports") return <Panel title="Reports">
+    <p className="helperText">Choose a report or packet. I will generate a preview here so you can inspect it before sharing or copying anything.</p>
     <div className="exportActions">
-      <a href={`/api/projects/${overview.project.id}/export?format=markdown`} target="_blank">Export Markdown</a>
-      <a href={`/api/projects/${overview.project.id}/export?format=json`} target="_blank">Export JSON</a>
-      <a href={`/api/projects/${overview.project.id}/context-packet?budget=small`} target="_blank">Small Packet</a>
-      <a href={`/api/projects/${overview.project.id}/context-packet?budget=medium`} target="_blank">Medium Packet</a>
-      <a href={`/api/projects/${overview.project.id}/context-packet?budget=large`} target="_blank">Large Packet</a>
-      <a href="/api/benchmarks/azari-continuity-trial" target="_blank">Azari Trial</a>
+      <button onClick={() => onShowReport("Export Markdown", `/api/projects/${overview.project.id}/export?format=markdown`)} disabled={busy}>Export Markdown</button>
+      <button onClick={() => onShowReport("Export JSON", `/api/projects/${overview.project.id}/export?format=json`)} disabled={busy}>Export JSON</button>
+      <button onClick={() => onShowReport("Small Packet", `/api/projects/${overview.project.id}/context-packet?budget=small`)} disabled={busy}>Small Packet</button>
+      <button onClick={() => onShowReport("Medium Packet", `/api/projects/${overview.project.id}/context-packet?budget=medium`)} disabled={busy}>Medium Packet</button>
+      <button onClick={() => onShowReport("Large Packet", `/api/projects/${overview.project.id}/context-packet?budget=large`)} disabled={busy}>Large Packet</button>
+      <button onClick={() => onShowReport("Azari Trial", "/api/benchmarks/azari-continuity-trial")} disabled={busy}>Azari Trial</button>
     </div>
+    {reportPreview ? <section className="reportPreview"><h4>{reportPreview.title}</h4><pre className="patchPreview">{reportPreview.content}</pre></section> : <p className="muted">Nothing generated yet. Pick one button above and the preview will appear here.</p>}
   </Panel>;
   return <Panel title="Settings / Integrations">
     <section className="folderConnect">
       <div>
         <h4>Local Folder</h4>
-        <p className="muted">Select a folder snapshot or scan a local path. The agent creates a draft review from indexed files; accepted project memory still requires approval.</p>
+        <p className="muted">Select a folder snapshot or scan a local path. I will index useful files, create a draft review, and wait for approval before adding memory.</p>
       </div>
       <div className="folderControls">
         <label className="filePicker">
@@ -858,6 +976,126 @@ function RecordList({ items }: { items: { title: string; meta: string; body: str
       <p>{item.body}</p>
     </article>
   ))}</div>;
+}
+
+function MemoryPanel({
+  memory,
+  statusFilter,
+  setStatusFilter,
+  typeFilter,
+  setTypeFilter,
+  search,
+  setSearch,
+  onArchive,
+  onRestore,
+  busy
+}: {
+  memory: ProjectMemory | null;
+  statusFilter: "active" | "archived" | "all";
+  setStatusFilter: (value: "active" | "archived" | "all") => void;
+  typeFilter: "all" | MemoryRecordType;
+  setTypeFilter: (value: "all" | MemoryRecordType) => void;
+  search: string;
+  setSearch: (value: string) => void;
+  onArchive: (item: MemoryItem) => void;
+  onRestore: (item: MemoryItem) => void;
+  busy: boolean;
+}) {
+  const types: Array<"all" | MemoryRecordType> = ["all", "event", "decision", "concept", "branch", "task", "drift", "snapshot", "check", "signal", "workflow"];
+  const searchText = search.trim().toLowerCase();
+  const matches = (item: MemoryItem) => {
+    if (typeFilter !== "all" && item.type !== typeFilter) return false;
+    if (!searchText) return true;
+    return [item.title, item.body, item.source, item.provenance, item.archived_reason]
+      .filter(Boolean)
+      .some((value) => String(value).toLowerCase().includes(searchText));
+  };
+  const active = (memory?.active ?? []).filter(matches);
+  const pending = (memory?.pending ?? []).filter(matches);
+  const archived = (memory?.archived ?? []).filter(matches);
+  const visible = statusFilter === "active" ? active : statusFilter === "archived" ? archived : [...active, ...pending, ...archived];
+
+  return <Panel title="Memory">
+    <p className="muted">This is what Continuity Layer is remembering for the selected project.</p>
+    <p className="helperText">Archive hides a record from active context and packets, but keeps the history. Restore brings it back into active memory.</p>
+    <div className="memoryStats">
+      <Metric label="Active" value={memory?.counts.active ?? 0} />
+      <Metric label="Pending" value={memory?.counts.pending ?? 0} />
+      <Metric label="Archived" value={memory?.counts.archived ?? 0} />
+      <Metric label="Sources" value={memory?.counts.sources ?? 0} />
+    </div>
+    <div className="memoryControls">
+      <label>
+        Status
+        <select value={statusFilter} onChange={(event) => setStatusFilter(event.target.value as "active" | "archived" | "all")}>
+          <option value="active">Active</option>
+          <option value="archived">Archived</option>
+          <option value="all">All</option>
+        </select>
+      </label>
+      <label>
+        Type
+        <select value={typeFilter} onChange={(event) => setTypeFilter(event.target.value as "all" | MemoryRecordType)}>
+          {types.map((type) => <option key={type} value={type}>{type === "all" ? "All types" : type}</option>)}
+        </select>
+      </label>
+      <label>
+        Search
+        <input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Source, title, provenance..." />
+      </label>
+    </div>
+    {!memory ? <p className="muted">Select a project to inspect memory.</p> : null}
+    {memory && !visible.length ? <p className="muted">No memory records match this filter.</p> : null}
+    {statusFilter === "all" ? (
+      <div className="memorySections">
+        <MemorySection title="Active Memory" items={active} onArchive={onArchive} onRestore={onRestore} busy={busy} />
+        <MemorySection title="Pending Drafts" items={pending} onArchive={onArchive} onRestore={onRestore} busy={busy} />
+        <MemorySection title="Archived Memory" items={archived} onArchive={onArchive} onRestore={onRestore} busy={busy} />
+      </div>
+    ) : (
+      <div className="memoryGrid">
+        {visible.map((item) => <MemoryCard key={`${item.type}-${item.id}`} item={item} onArchive={onArchive} onRestore={onRestore} busy={busy} />)}
+      </div>
+    )}
+  </Panel>;
+}
+
+function MemorySection({ title, items, onArchive, onRestore, busy }: {
+  title: string;
+  items: MemoryItem[];
+  onArchive: (item: MemoryItem) => void;
+  onRestore: (item: MemoryItem) => void;
+  busy: boolean;
+}) {
+  return <section>
+    <h4>{title}</h4>
+    {items.length ? <div className="memoryGrid">{items.map((item) => (
+      <MemoryCard key={`${item.type}-${item.id}`} item={item} onArchive={onArchive} onRestore={onRestore} busy={busy} />
+    ))}</div> : <p className="muted">Nothing here yet.</p>}
+  </section>;
+}
+
+function MemoryCard({ item, onArchive, onRestore, busy }: {
+  item: MemoryItem;
+  onArchive: (item: MemoryItem) => void;
+  onRestore: (item: MemoryItem) => void;
+  busy: boolean;
+}) {
+  return <article className="memoryCard">
+    <div className="memoryCardHeader">
+      <strong>{item.title}</strong>
+      <span>{item.type} · {item.status}</span>
+    </div>
+    <p>{item.body || "No summary captured."}</p>
+    <div className="memoryMeta">
+      <span>{item.source}</span>
+      {item.provenance && <span>{item.provenance}</span>}
+      <span>{new Date(item.timestamp).toLocaleString()}</span>
+      {item.archived_reason && <span>Archived: {item.archived_reason}</span>}
+    </div>
+    {item.status === "active" && <button className="secondaryButton" onClick={() => onArchive(item)} disabled={busy}>Archive</button>}
+    {item.status === "archived" && <button onClick={() => onRestore(item)} disabled={busy}>Restore</button>}
+  </article>;
 }
 
 createRoot(document.getElementById("root")!).render(<App />);

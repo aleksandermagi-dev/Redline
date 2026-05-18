@@ -1,6 +1,6 @@
-import type { ProjectOverview } from "../../shared/types";
+import type { ProjectMemory, ProjectOverview } from "../../shared/types";
 
-export function toMarkdown(overview: ProjectOverview) {
+export function toMarkdown(overview: ProjectOverview, memory?: ProjectMemory) {
   const { project } = overview;
   return [
     `# ${project.name}`,
@@ -16,7 +16,7 @@ export function toMarkdown(overview: ProjectOverview) {
     list(project.goals),
     "",
     "## Decisions / Why",
-    overview.decisions.map((item) => `- ${item.decision} — ${item.rationale}`).join("\n") || "_No accepted decisions yet._",
+    overview.decisions.map((item) => `- ${item.decision} - ${item.rationale}`).join("\n") || "_No accepted decisions yet._",
     "",
     "## Branches",
     overview.branches.map((item) => `- [${item.status}] ${item.branch_name}: ${item.current_summary}`).join("\n") || "_No accepted branches yet._",
@@ -45,7 +45,12 @@ export function toMarkdown(overview: ProjectOverview) {
       : "_No health report generated yet._",
     "",
     "## Timeline",
-    overview.events.map((event) => `- ${event.timestamp}: ${event.summary}`).join("\n") || "_No events yet._"
+    overview.events.map((event) => `- ${event.timestamp}: ${event.summary}`).join("\n") || "_No events yet._",
+    "",
+    "## Archived Memory",
+    memory?.archived.length
+      ? memory.archived.map((item) => `- [${item.type}] ${item.title} - ${item.archived_reason || "Archived"} (${item.archived_at})`).join("\n")
+      : "_No archived memory._"
   ].join("\n");
 }
 

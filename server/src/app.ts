@@ -5,12 +5,14 @@ import { createAiAdapter } from "./ai";
 import {
   acceptExtraction,
   acceptWorkflowRun,
+  archiveMemoryRecord,
   createDb,
   createProject,
   deleteProject,
   getOverview,
   getProject,
   getProjectChecks,
+  getProjectMemory,
   id,
   insertEvent,
   insertExtractionDraft,
@@ -22,6 +24,7 @@ import {
   now,
   replaceProjectChecks,
   replaceProjectSignals,
+  restoreMemoryRecord,
   rejectWorkflowRun,
   updateProjectSummary,
   type AppDb
@@ -142,6 +145,27 @@ export function createApp(db: AppDb = createDb()) {
     if (!overview) return res.status(404).json({ error: "Project not found" });
     const budget = z.enum(["small", "medium", "large"]).default("medium").parse(req.query.budget ?? "medium");
     res.json(createContinuityPacket(overview, budget));
+  });
+
+  app.get("/api/projects/:id/memory", (req, res) => {
+    const memory = getProjectMemory(db, req.params.id);
+    if (!memory) return res.status(404).json({ error: "Project not found" });
+    res.json(memory);
+  });
+
+  app.post("/api/projects/:id/memory/:type/:recordId/archive", (req, res) => {
+    const input = z.object({ reason: z.string().optional() }).parse(req.body ?? {});
+    const type = z.enum(["event", "decision", "concept", "branch", "task", "drift", "snapshot", "check", "signal", "workflow"]).parse(req.params.type);
+    const memory = archiveMemoryRecord(db, req.params.id, type, req.params.recordId, input.reason ?? "Archived from Memory tab.");
+    if (!memory) return res.status(404).json({ error: "Memory record not found" });
+    res.json(memory);
+  });
+
+  app.post("/api/projects/:id/memory/:type/:recordId/restore", (req, res) => {
+    const type = z.enum(["event", "decision", "concept", "branch", "task", "drift", "snapshot", "check", "signal", "workflow"]).parse(req.params.type);
+    const memory = restoreMemoryRecord(db, req.params.id, type, req.params.recordId);
+    if (!memory) return res.status(404).json({ error: "Memory record not found" });
+    res.json(memory);
   });
 
   app.get("/api/projects/:id/decisions/relevant", (req, res) => {
@@ -404,8 +428,9 @@ export function createApp(db: AppDb = createDb()) {
   app.get("/api/projects/:id/export", (req, res) => {
     const overview = getOverview(db, req.params.id);
     if (!overview) return res.status(404).json({ error: "Project not found" });
-    if (req.query.format === "json") return res.json(overview);
-    res.type("text/markdown").send(toMarkdown(overview));
+    const memory = getProjectMemory(db, req.params.id);
+    if (req.query.format === "json") return res.json({ ...overview, memory });
+    res.type("text/markdown").send(toMarkdown(overview, memory));
   });
 
   app.use((error: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {

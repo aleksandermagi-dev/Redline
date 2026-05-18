@@ -127,6 +127,26 @@ Detected checks are recommendations only. The app does not run discovered comman
 
 Continuity packets include project state, recent changes, active decisions, unresolved branches, active tasks, detected checks, drift/stability risks, next review recommendation, and provenance counts.
 
+## Memory And Soft Archive
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| `GET` | `/api/projects/:id/memory` | Get grouped active, pending, and archived memory. |
+| `POST` | `/api/projects/:id/memory/:type/:recordId/archive` | Soft archive one memory record with an optional reason. |
+| `POST` | `/api/projects/:id/memory/:type/:recordId/restore` | Restore one archived memory record to active memory. |
+
+Supported memory types are `event`, `decision`, `concept`, `branch`, `task`, `drift`, `snapshot`, `check`, `signal`, and `workflow`.
+
+Archive body:
+
+```json
+{
+  "reason": "No longer part of active direction."
+}
+```
+
+Archived records are hidden from default overview lists and continuity packets, but remain visible in the Memory tab and Markdown exports. Archive/restore only changes Continuity Layer SQLite memory; it never deletes or edits imported source files.
+
 ## CLI And MCP Agent Access
 
 The CLI and MCP server use the local HTTP API. Start the API first with `npm run start` or `npm run dev`.

@@ -50,6 +50,9 @@ async function tauriApi<T>(path: string, options?: HttpOptions): Promise<T> {
   if (cleanPath === "/api/workflows/modules" && method === "GET") {
     return invoke<T>("list_workflow_modules");
   }
+  if (cleanPath === "/api/benchmarks/azari-continuity-trial" && method === "GET") {
+    return invoke<T>("get_azari_trial_benchmark");
+  }
   if (cleanPath === "/api/project-discovery/scan" && method === "POST") {
     return invoke<T>("scan_local_projects", { input: body });
   }
@@ -97,6 +100,21 @@ async function tauriApi<T>(path: string, options?: HttpOptions): Promise<T> {
     return invoke<T>("get_context_packet", { projectId: packetMatch[1], budget: queryValue(path, "budget") ?? "small" });
   }
 
+  const memoryMatch = cleanPath.match(/^\/api\/projects\/([^/]+)\/memory$/);
+  if (memoryMatch && method === "GET") {
+    return invoke<T>("get_project_memory", { projectId: memoryMatch[1] });
+  }
+
+  const archiveMemoryMatch = cleanPath.match(/^\/api\/projects\/([^/]+)\/memory\/([^/]+)\/([^/]+)\/archive$/);
+  if (archiveMemoryMatch && method === "POST") {
+    return invoke<T>("archive_memory", { projectId: archiveMemoryMatch[1], recordType: archiveMemoryMatch[2], recordId: archiveMemoryMatch[3], input: body });
+  }
+
+  const restoreMemoryMatch = cleanPath.match(/^\/api\/projects\/([^/]+)\/memory\/([^/]+)\/([^/]+)\/restore$/);
+  if (restoreMemoryMatch && method === "POST") {
+    return invoke<T>("restore_memory", { projectId: restoreMemoryMatch[1], recordType: restoreMemoryMatch[2], recordId: restoreMemoryMatch[3] });
+  }
+
   const runWorkflowMatch = cleanPath.match(/^\/api\/projects\/([^/]+)\/workflows\/([^/]+)\/run$/);
   if (runWorkflowMatch && method === "POST") {
     return invoke<T>("run_workflow", { projectId: runWorkflowMatch[1], moduleId: runWorkflowMatch[2], input: body });
@@ -124,5 +142,7 @@ export async function api<T>(path: string, options?: HttpOptions): Promise<T> {
   });
   if (!response.ok) throw new Error((await response.json().catch(() => ({}))).error ?? response.statusText);
   if (response.status === 204) return undefined as T;
+  const contentType = response.headers.get("content-type") ?? "";
+  if (contentType.includes("text/markdown") || contentType.includes("text/plain")) return response.text() as Promise<T>;
   return response.json() as Promise<T>;
 }

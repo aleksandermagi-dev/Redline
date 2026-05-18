@@ -258,6 +258,76 @@ describe("project continuity api", () => {
     await request(app).post(`/api/projects/${projectId}/workflows/runs/${second.body.id}/reject`).send({ reason: "Audit noted for later." }).expect(200);
   });
 
+  it("runs Systems Auditor from tracked project evidence without pasted context", async () => {
+    const app = testApp();
+    const created = await request(app).post("/api/projects").send({ name: "Evidence Audit Demo" }).expect(201);
+    const projectId = created.body.id;
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "pca-evidence-audit-"));
+    tempRoots.push(root);
+    fs.writeFileSync(path.join(root, "README.md"), "Run npm test and system_sweep before handoff. TODO review unresolved branch.");
+    fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({ scripts: { test: "vitest run", validate: "node tools/system_sweep.js" } }));
+    await request(app).post(`/api/projects/${projectId}/folder-snapshots`).send({ folderPath: root }).expect(201);
+
+    const run = await request(app)
+      .post(`/api/projects/${projectId}/workflows/systems-auditor/run`)
+      .send({ lane: "general", preset: "universal" })
+      .expect(201);
+
+    expect(run.body.output.summary).toContain("Systems audit");
+    expect(run.body.output.findings.length).toBeGreaterThan(0);
+    expect(run.body.output.findings.some((finding: { suggested_verification: string }) => finding.suggested_verification.includes("npm") || finding.suggested_verification.includes("system_sweep"))).toBe(true);
+  });
+
+  it("returns a clear Systems Auditor error for an empty project with no evidence", async () => {
+    const app = testApp();
+    const created = await request(app).post("/api/projects").send({ name: "Empty Audit Demo" }).expect(201);
+
+    const response = await request(app)
+      .post(`/api/projects/${created.body.id}/workflows/systems-auditor/run`)
+      .send({ lane: "general", preset: "universal" })
+      .expect(400);
+
+    expect(response.body.error).toContain("Systems Auditor requires a validation report");
+  });
+
+  it("lists, archives, restores, and exports soft archived memory", async () => {
+    const app = testApp();
+    const created = await request(app).post("/api/projects").send({ name: "Memory Demo", description: "Archive behavior" }).expect(201);
+    const projectId = created.body.id;
+    const update = await request(app)
+      .post(`/api/projects/${projectId}/updates`)
+      .send({ note: "Decision: archived memory should be hidden from packets.\nBranch: stale launch branch can be archived.\nTask: verify restore." })
+      .expect(201);
+    await request(app).post(`/api/projects/${projectId}/extractions/${update.body.draft.run_id}/accept`).send({}).expect(200);
+
+    const memory = await request(app).get(`/api/projects/${projectId}/memory`).expect(200);
+    expect(memory.body.counts.active).toBeGreaterThan(0);
+    const branch = memory.body.active.find((item: { type: string }) => item.type === "branch");
+    expect(branch).toBeDefined();
+
+    const archived = await request(app)
+      .post(`/api/projects/${projectId}/memory/branch/${branch.id}/archive`)
+      .send({ reason: "No longer part of active direction." })
+      .expect(200);
+    expect(archived.body.archived.some((item: { id: string }) => item.id === branch.id)).toBe(true);
+
+    const overview = await request(app).get(`/api/projects/${projectId}/overview`).expect(200);
+    expect(overview.body.branches.some((item: { id: string }) => item.id === branch.id)).toBe(false);
+
+    const packet = await request(app).get(`/api/projects/${projectId}/context-packet?budget=small`).expect(200);
+    expect(packet.body.unresolved_branches.some((item: { id: string }) => item.id === branch.id)).toBe(false);
+    expect(packet.body.provenance.archived_memory_count).toBeGreaterThan(0);
+
+    const markdown = await request(app).get(`/api/projects/${projectId}/export?format=markdown`).expect(200);
+    expect(markdown.text).toContain("Archived Memory");
+    expect(markdown.text).toContain("No longer part of active direction");
+
+    const restored = await request(app).post(`/api/projects/${projectId}/memory/branch/${branch.id}/restore`).send({}).expect(200);
+    expect(restored.body.active.some((item: { id: string }) => item.id === branch.id)).toBe(true);
+
+    await request(app).post(`/api/projects/${projectId}/memory/branch/not-real/archive`).send({}).expect(404);
+  });
+
   it("exposes the Azari Continuity Trial benchmark profile", async () => {
     const app = testApp();
     const profile = await request(app).get("/api/benchmarks/azari-continuity-trial").expect(200);
