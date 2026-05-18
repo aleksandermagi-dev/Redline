@@ -121,6 +121,7 @@ The first modules are:
 - `PR Reviewer`: reviews supplied patch/diff text for bugs, missing tests, security concerns, and maintainability risks.
 - `Doc Writer`: checks whether code or API changes need README/docs/docstring updates and drafts documentation notes.
 - `Refactor Tracker`: reviews tracked folder snapshots for TODO/FIXME markers, large files, duplicate-looking patterns, and maintainability risks.
+- `Systems Auditor`: produces validation-first stability audits with confirmed/suspected/future-risk labels, patch priority order, prior-audit memory, and optional Azari-style authority checklist lanes.
 
 These are not separate agents. They do not maintain their own memory, call external services, run discovered commands, or mutate project files. Each run produces suggested guidance first: review comments, documentation drafts, refactor recommendations, or proposed patch text. After a human or AI reviewer approves the run, Continuity Layer records it as implementation guidance with provenance. Humans or AI agents can then use that approved guidance to implement fixes explicitly.
 

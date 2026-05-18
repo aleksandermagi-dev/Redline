@@ -256,6 +256,11 @@ export type WorkflowRiskLevel = "low" | "medium" | "high";
 export type WorkflowTriggerType = "manual" | "patch" | "change-notes" | "project-snapshot";
 export type WorkflowOutputType = "review-report" | "documentation-draft" | "refactor-report" | "recommendation" | "proposed-patch";
 export type WorkflowRunStatus = "draft" | "accepted" | "rejected" | "failed";
+export type WorkflowAuditLane = "general" | "ui-continuity" | "identity-drift" | "dataset-readiness" | "packaging-runtime" | "memory-retrieval" | "safety-authority";
+export type WorkflowAuditPreset = "universal" | "azari-authority";
+export type WorkflowEvidenceGrade = "confirmed" | "suspected" | "future-risk";
+export type WorkflowStabilityImpact = "blocks-current-stability" | "future-hardening";
+export type WorkflowAuditMemoryStatus = "new" | "previously-flagged-open" | "previously-flagged-fixed" | "previously-flagged-unknown";
 
 export interface WorkflowModuleDefinition {
   id: string;
@@ -275,10 +280,19 @@ export interface WorkflowFinding {
   description: string;
   evidence: string[];
   recommendation: string;
+  evidence_grade?: WorkflowEvidenceGrade;
+  stability_impact?: WorkflowStabilityImpact;
+  suggested_verification?: string;
+  already_covered_by?: string[];
+  audit_memory_status?: WorkflowAuditMemoryStatus;
+  lane?: WorkflowAuditLane;
 }
 
 export interface WorkflowOutput {
   summary: string;
+  executive_verdict?: string;
+  engineer_appendix?: string;
+  patch_priority_order?: string[];
   findings: WorkflowFinding[];
   draft_comments: string[];
   proposed_patches: string[];

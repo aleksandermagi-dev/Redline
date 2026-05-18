@@ -1,10 +1,15 @@
 import type {
   FolderSnapshotFile,
   ProjectOverview,
+  WorkflowAuditLane,
+  WorkflowAuditMemoryStatus,
+  WorkflowAuditPreset,
   WorkflowFinding,
   WorkflowModuleDefinition,
   WorkflowOutput
 } from "../../shared/types";
+
+const auditLanes: WorkflowAuditLane[] = ["general", "ui-continuity", "identity-drift", "dataset-readiness", "packaging-runtime", "memory-retrieval", "safety-authority"];
 
 export const workflowModules: WorkflowModuleDefinition[] = [
   {
@@ -36,6 +41,16 @@ export const workflowModules: WorkflowModuleDefinition[] = [
     output_type: "refactor-report",
     risk_level: "medium",
     review_required: true
+  },
+  {
+    id: "systems-auditor",
+    name: "Systems Auditor",
+    purpose: "Run a validation-grounded continuity/stability audit with evidence grades, lane specialization, and prior-audit memory.",
+    trigger_type: "manual",
+    required_context: ["validation report, project checks, health report, folder snapshot, patch, or context"],
+    output_type: "review-report",
+    risk_level: "high",
+    review_required: true
   }
 ];
 
@@ -43,6 +58,9 @@ export interface WorkflowRunInput {
   patch?: string;
   changeNotes?: string;
   context?: string;
+  validationReport?: string;
+  lane?: WorkflowAuditLane;
+  preset?: WorkflowAuditPreset;
 }
 
 export function getWorkflowModules() {
@@ -57,11 +75,12 @@ export function runWorkflowModule(moduleId: string, overview: ProjectOverview, i
   if (moduleId === "pr-reviewer") return runPrReviewer(input);
   if (moduleId === "doc-writer") return runDocWriter(input);
   if (moduleId === "refactor-tracker") return runRefactorTracker(overview);
+  if (moduleId === "systems-auditor") return runSystemsAuditor(overview, input);
   throw new Error(`Unknown workflow module: ${moduleId}`);
 }
 
 export function workflowInputSummary(moduleId: string, input: WorkflowRunInput) {
-  const text = [input.patch, input.changeNotes, input.context].filter(Boolean).join("\n").trim();
+  const text = [input.validationReport, input.patch, input.changeNotes, input.context].filter(Boolean).join("\n").trim();
   if (text) return `${moduleId} reviewed ${text.length} characters of supplied context.`;
   return `${moduleId} reviewed tracked project context.`;
 }
@@ -218,6 +237,132 @@ function runRefactorTracker(overview: ProjectOverview): WorkflowOutput {
   return output("Refactor tracking completed as suggested maintenance guidance pending review.", findings, "Workflow refactor tracking recorded for human review.");
 }
 
+function runSystemsAuditor(overview: ProjectOverview, input: WorkflowRunInput): WorkflowOutput {
+  const lane = auditLanes.includes(input.lane as WorkflowAuditLane) ? input.lane as WorkflowAuditLane : "general";
+  const preset: WorkflowAuditPreset = input.preset === "azari-authority" ? "azari-authority" : "universal";
+  const validationReport = (input.validationReport ?? "").trim();
+  const suppliedContext = [input.patch, input.changeNotes, input.context].filter(Boolean).join("\n").trim();
+  const snapshotContext = overview.folderSnapshots.flatMap((snapshot) => snapshot.files).map((file) => `${file.path}\n${file.excerpt ?? ""}`).join("\n");
+  const grounding = [validationReport, suppliedContext, overview.latestHealthReport?.summary ?? "", snapshotContext].join("\n").trim();
+
+  if (!grounding && !overview.checks.length && !overview.signals.length) {
+    throw new Error("Systems Auditor requires a validation report, supplied context, project checks, health report, or tracked folder snapshot.");
+  }
+
+  const findings: WorkflowFinding[] = [];
+  const suggestedVerification = bestVerificationCommand(overview, grounding);
+  const coveredBy = coverageSources(overview, grounding);
+  const validationEvidence = validationReport ? evidenceLines(validationReport, /fail|error|blocked|unstable|drift|missing|warning|risk|regression|authority|consent|routing|dataset|export|memory|retrieval|package|runtime|ui/i) : [];
+  const validationFirstEvidence = validationEvidence.length ? validationEvidence : ["No validation report was supplied; audit used project checks, health, snapshots, and provided context."];
+
+  if (/fail|error|blocked|regression|crash|unstable/i.test(validationReport)) {
+    findings.push(auditFinding({
+      title: "Validation report indicates current stability blocker",
+      category: "bug",
+      severity: 3,
+      description: "The validation report contains failing, blocked, unstable, crash, or regression language that should be treated as current stability evidence.",
+      evidence: validationFirstEvidence,
+      recommendation: "Fix the failing path first, then rerun the exact validation report before broader hardening.",
+      evidence_grade: "confirmed",
+      stability_impact: "blocks-current-stability",
+      suggested_verification: suggestedVerification,
+      already_covered_by: coveredBy,
+      lane
+    }));
+  }
+
+  if (!validationReport) {
+    findings.push(auditFinding({
+      title: "No fresh validation report supplied",
+      category: "missing-tests",
+      severity: coveredBy.length ? 1 : 2,
+      description: "The audit could not inspect a current validation report before code/context evidence.",
+      evidence: validationFirstEvidence,
+      recommendation: "Run the most relevant detected checks and paste the report into the next Systems Auditor pass.",
+      evidence_grade: "suspected",
+      stability_impact: "future-hardening",
+      suggested_verification: suggestedVerification,
+      already_covered_by: coveredBy,
+      lane
+    }));
+  }
+
+  if (/TODO|FIXME|blocked|unresolved|contradiction|drift/i.test(grounding)) {
+    findings.push(auditFinding({
+      title: "Open continuity or drift signal needs review",
+      category: "drift",
+      severity: /blocked|contradiction/i.test(grounding) ? 3 : 2,
+      description: "The audit found unresolved, blocked, contradiction, drift, TODO, or FIXME language in the grounded context.",
+      evidence: evidenceLines(grounding, /(TODO|FIXME|blocked|unresolved|contradiction|drift)/i),
+      recommendation: "Classify this as either a current blocker or an intentional tracked branch before implementation continues.",
+      evidence_grade: validationReport ? "confirmed" : "suspected",
+      stability_impact: /blocked|contradiction/i.test(grounding) ? "blocks-current-stability" : "future-hardening",
+      suggested_verification: suggestedVerification,
+      already_covered_by: coveredBy,
+      lane
+    }));
+  }
+
+  if (preset === "azari-authority") {
+    findings.push(...authorityChecklistFindings(grounding, validationReport, suggestedVerification, coveredBy, lane));
+  }
+
+  if (/legacy|alias|old authority|compat/i.test(grounding) && !/(conflict|unsafe|bypass|without approval|without consent|failed|error)/i.test(grounding)) {
+    findings.push(auditFinding({
+      title: "Legacy or alias surface appears intentional unless tied to a concrete conflict",
+      category: "maintainability",
+      severity: 1,
+      description: "The do-not-over-clean rule applies: older names, aliases, and compatibility notes should not be treated as rot without concrete evidence.",
+      evidence: evidenceLines(grounding, /(legacy|alias|old authority|compat)/i),
+      recommendation: "Preserve intentional compatibility surfaces unless validation or authority checks show a real conflict.",
+      evidence_grade: "future-risk",
+      stability_impact: "future-hardening",
+      suggested_verification: suggestedVerification,
+      already_covered_by: coveredBy,
+      lane
+    }));
+  }
+
+  if (!findings.length) {
+    findings.push(auditFinding({
+      title: "No current stability blocker found",
+      category: "maintainability",
+      severity: 1,
+      description: "The Systems Auditor did not find a confirmed blocker in the supplied validation/context and project signals.",
+      evidence: validationFirstEvidence,
+      recommendation: "Keep this as a clean audit checkpoint and rerun after the next meaningful change.",
+      evidence_grade: validationReport ? "confirmed" : "future-risk",
+      stability_impact: "future-hardening",
+      suggested_verification: suggestedVerification,
+      already_covered_by: coveredBy,
+      lane
+    }));
+  }
+
+  applyAuditMemory(findings, overview);
+  const priority = findings
+    .filter((item) => item.stability_impact === "blocks-current-stability" || item.severity >= 2)
+    .sort((a, b) => b.severity - a.severity)
+    .map((item, index) => `${index + 1}. ${item.title} — ${item.suggested_verification ?? "rerun relevant validation"}`);
+  const blockerCount = findings.filter((item) => item.stability_impact === "blocks-current-stability").length;
+  const verdict = blockerCount
+    ? `${blockerCount} current stability blocker${blockerCount === 1 ? "" : "s"} found. Fix blocker-grade findings before release/handoff.`
+    : "No confirmed current stability blocker found. Treat remaining findings as review queue or future hardening.";
+  const appendix = findings.map((item) => [
+    `${item.title}`,
+    `Lane: ${item.lane ?? lane}; evidence: ${item.evidence_grade ?? "suspected"}; impact: ${item.stability_impact ?? "future-hardening"}; memory: ${item.audit_memory_status ?? "new"}.`,
+    `Verification: ${item.suggested_verification ?? "Run detected checks."}`,
+    `Recommendation: ${item.recommendation}`
+  ].join("\n")).join("\n\n");
+
+  return {
+    ...output("Systems audit completed as evidence-graded continuity guidance pending review.", findings, "Systems Auditor recorded a validation-grounded continuity audit."),
+    executive_verdict: verdict,
+    engineer_appendix: appendix,
+    patch_priority_order: priority.length ? priority : ["1. No blocker patch required; rerun validation after the next meaningful change."]
+  };
+}
+
 function output(summary: string, findings: WorkflowFinding[], eventSummary: string): WorkflowOutput {
   return {
     summary,
@@ -233,6 +378,7 @@ function output(summary: string, findings: WorkflowFinding[], eventSummary: stri
       event_summary: eventSummary,
       branch_suggestions: findings.filter((item) => item.severity >= 2).map((item) => item.title),
       drift_warnings: findings
+        .filter((item) => item.evidence_grade !== "future-risk")
         .filter((item) => ["docs", "drift", "maintainability", "refactor", "missing-tests"].includes(item.category))
         .map((item) => ({
           drift_type: `workflow-${item.category}`,
@@ -254,6 +400,94 @@ function finding(
   recommendation: string
 ): WorkflowFinding {
   return { title, category, severity, description, evidence, recommendation };
+}
+
+function auditFinding(item: WorkflowFinding): WorkflowFinding {
+  return item;
+}
+
+function authorityChecklistFindings(
+  grounding: string,
+  validationReport: string,
+  suggestedVerification: string,
+  alreadyCoveredBy: string[],
+  lane: WorkflowAuditLane
+) {
+  const items = [
+    ["Safety boundary not explicitly evidenced", /safety/i],
+    ["Tool authority boundary not explicitly evidenced", /tools?|command|execution/i],
+    ["Memory consent boundary not explicitly evidenced", /memory consent|consent/i],
+    ["Tendril approval boundary not explicitly evidenced", /tendril approval|approval/i],
+    ["Routing boundary not explicitly evidenced", /routing|route/i],
+    ["Dataset export boundary not explicitly evidenced", /dataset export|export/i]
+  ] as const;
+  return items
+    .filter(([, pattern]) => !pattern.test(grounding))
+    .map(([title]) => auditFinding({
+      title,
+      category: "security",
+      severity: validationReport ? 2 : 1,
+      description: "The Azari-style authority checklist did not find explicit evidence for this boundary in the grounded audit context.",
+      evidence: ["Authority checklist item was absent from validation/context evidence."],
+      recommendation: "Document or verify the boundary before treating the system as authority-stable.",
+      evidence_grade: "future-risk",
+      stability_impact: "future-hardening",
+      suggested_verification: suggestedVerification,
+      already_covered_by: alreadyCoveredBy,
+      audit_memory_status: "new",
+      lane: lane === "general" ? "safety-authority" : lane
+    }));
+}
+
+function bestVerificationCommand(overview: ProjectOverview, text: string) {
+  const checks = overview.checks;
+  const validation = checks.find((check) => check.check_type === "validation");
+  const test = checks.find((check) => check.check_type === "test");
+  const build = checks.find((check) => check.check_type === "build");
+  if (validation) return validation.command;
+  if (/npm test/i.test(text)) return "npm test";
+  if (/system_sweep/i.test(text)) return "system_sweep";
+  if (test) return test.command;
+  if (build) return build.command;
+  return "Run the detected project test/build/validation checks, then paste the report into Systems Auditor.";
+}
+
+function coverageSources(overview: ProjectOverview, text: string) {
+  const sources = new Set<string>();
+  for (const check of overview.checks) {
+    if (/(test|validation|health|sweep|build|lint|typecheck)/i.test(check.command)) sources.add(check.command);
+  }
+  if (overview.latestHealthReport) sources.add("latest project health report");
+  if (/pass|passed|green|ok/i.test(text)) sources.add("supplied validation report");
+  return Array.from(sources).slice(0, 5);
+}
+
+function applyAuditMemory(findings: WorkflowFinding[], overview: ProjectOverview) {
+  const prior = overview.workflowRuns
+    .filter((run) => run.module_id === "systems-auditor")
+    .flatMap((run) => run.output.findings ?? []);
+  const priorKeys = new Set(prior.map(auditKey));
+  for (const item of findings) {
+    item.audit_memory_status = priorKeys.has(auditKey(item)) ? "previously-flagged-open" : item.audit_memory_status ?? "new";
+  }
+  for (const item of prior) {
+    if (!findings.some((current) => auditKey(current) === auditKey(item))) {
+      findings.push({
+        ...item,
+        title: `Previously flagged appears fixed or not evidenced: ${item.title}`,
+        severity: 1,
+        evidence: ["Prior audit finding was not reproduced in this pass."],
+        recommendation: "Confirm with validation before closing the loop.",
+        evidence_grade: "suspected",
+        stability_impact: "future-hardening",
+        audit_memory_status: "previously-flagged-fixed"
+      });
+    }
+  }
+}
+
+function auditKey(item: WorkflowFinding) {
+  return `${item.lane ?? "general"}:${item.category}:${item.title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "")}`;
 }
 
 function evidenceLines(text: string, pattern: RegExp) {

@@ -206,7 +206,10 @@ export function createApp(db: AppDb = createDb()) {
       const input = z.object({
         patch: z.string().optional(),
         changeNotes: z.string().optional(),
-        context: z.string().optional()
+        context: z.string().optional(),
+        validationReport: z.string().optional(),
+        lane: z.enum(["general", "ui-continuity", "identity-drift", "dataset-readiness", "packaging-runtime", "memory-retrieval", "safety-authority"]).optional(),
+        preset: z.enum(["universal", "azari-authority"]).optional()
       }).parse(req.body ?? {});
       const overview = getOverview(db, req.params.id);
       if (!overview) return res.status(404).json({ error: "Project not found" });

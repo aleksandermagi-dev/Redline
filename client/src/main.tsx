@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { createRoot } from "react-dom/client";
-import type { ExtractionDraft, Project, ProjectCandidate, ProjectDiscoveryScanResult, ProjectDiscoveryWarning, ProjectImportResult, ProjectOverview, WorkflowModuleDefinition, WorkflowRun } from "../../shared/types";
+import type { ExtractionDraft, Project, ProjectCandidate, ProjectDiscoveryScanResult, ProjectDiscoveryWarning, ProjectImportResult, ProjectOverview, WorkflowAuditLane, WorkflowAuditPreset, WorkflowModuleDefinition, WorkflowRun } from "../../shared/types";
 import { api, chooseNativeProjectFolder, isTauriRuntime } from "./dataClient";
 import { browserFileToPayload, prepareBrowserFolderPayload, selectedFolderName } from "./filePayload";
 import "./styles.css";
@@ -24,6 +24,9 @@ function App() {
   const [workflowModules, setWorkflowModules] = useState<WorkflowModuleDefinition[]>([]);
   const [selectedWorkflow, setSelectedWorkflow] = useState("pr-reviewer");
   const [workflowInput, setWorkflowInput] = useState("");
+  const [workflowValidationReport, setWorkflowValidationReport] = useState("");
+  const [workflowLane, setWorkflowLane] = useState<WorkflowAuditLane>("general");
+  const [workflowPreset, setWorkflowPreset] = useState<WorkflowAuditPreset>("universal");
   const [workflowStatus, setWorkflowStatus] = useState("Workflow outputs are suggested fixes until reviewed.");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -291,7 +294,9 @@ function App() {
         ? { patch: workflowInput }
         : selectedWorkflow === "doc-writer"
           ? { changeNotes: workflowInput, patch: workflowInput }
-          : { context: workflowInput };
+          : selectedWorkflow === "systems-auditor"
+            ? { context: workflowInput, validationReport: workflowValidationReport, lane: workflowLane, preset: workflowPreset }
+            : { context: workflowInput };
       const run = await api<WorkflowRun>(`/api/projects/${overview.project.id}/workflows/${selectedWorkflow}/run`, { method: "POST", body: JSON.stringify(body) });
       await refreshOverview(overview.project.id);
       setWorkflowStatus(`${run.module_id} created suggested guidance for review.`);
@@ -522,6 +527,12 @@ function App() {
               setSelectedWorkflow={setSelectedWorkflow}
               workflowInput={workflowInput}
               setWorkflowInput={setWorkflowInput}
+              workflowValidationReport={workflowValidationReport}
+              setWorkflowValidationReport={setWorkflowValidationReport}
+              workflowLane={workflowLane}
+              setWorkflowLane={setWorkflowLane}
+              workflowPreset={workflowPreset}
+              setWorkflowPreset={setWorkflowPreset}
               workflowStatus={workflowStatus}
               onRunWorkflow={runWorkflow}
               onAcceptWorkflow={acceptWorkflow}
@@ -609,6 +620,12 @@ function TabContent({
   setSelectedWorkflow,
   workflowInput,
   setWorkflowInput,
+  workflowValidationReport,
+  setWorkflowValidationReport,
+  workflowLane,
+  setWorkflowLane,
+  workflowPreset,
+  setWorkflowPreset,
   workflowStatus,
   onRunWorkflow,
   onAcceptWorkflow,
@@ -628,6 +645,12 @@ function TabContent({
   setSelectedWorkflow: (value: string) => void;
   workflowInput: string;
   setWorkflowInput: (value: string) => void;
+  workflowValidationReport: string;
+  setWorkflowValidationReport: (value: string) => void;
+  workflowLane: WorkflowAuditLane;
+  setWorkflowLane: (value: WorkflowAuditLane) => void;
+  workflowPreset: WorkflowAuditPreset;
+  setWorkflowPreset: (value: WorkflowAuditPreset) => void;
   workflowStatus: string;
   onRunWorkflow: () => void;
   onAcceptWorkflow: (run: WorkflowRun) => void;
@@ -666,6 +689,7 @@ function TabContent({
   }
   if (tab === "Workflows") {
     const selected = workflowModules.find((module) => module.id === selectedWorkflow);
+    const isAuditor = selectedWorkflow === "systems-auditor";
     return <Panel title="Continuity-Aware Workflows">
       <p className="muted">These are shared workflow modules on top of project memory. They produce suggested fixes, docs, or refactor guidance first. After review, accepting a run records it as approved implementation guidance without silently changing project files.</p>
       <div className="workflowGrid">
@@ -682,14 +706,44 @@ function TabContent({
           <h4>{selected?.name ?? "Workflow"}</h4>
           <p className="muted">Required context: {selected?.required_context.join(", ") ?? "context"}. Review required: {selected?.review_required ? "yes" : "yes"}.</p>
         </div>
+        {isAuditor && (
+          <div className="auditorControls">
+            <label>
+              Lane
+              <select value={workflowLane} onChange={(event) => setWorkflowLane(event.target.value as WorkflowAuditLane)}>
+                <option value="general">General</option>
+                <option value="ui-continuity">UI continuity</option>
+                <option value="identity-drift">Identity drift</option>
+                <option value="dataset-readiness">Dataset readiness</option>
+                <option value="packaging-runtime">Packaging/runtime</option>
+                <option value="memory-retrieval">Memory/retrieval</option>
+                <option value="safety-authority">Safety/authority</option>
+              </select>
+            </label>
+            <label>
+              Preset
+              <select value={workflowPreset} onChange={(event) => setWorkflowPreset(event.target.value as WorkflowAuditPreset)}>
+                <option value="universal">Universal</option>
+                <option value="azari-authority">Azari-style authority</option>
+              </select>
+            </label>
+          </div>
+        )}
+        {isAuditor && (
+          <textarea
+            value={workflowValidationReport}
+            onChange={(event) => setWorkflowValidationReport(event.target.value)}
+            placeholder="Paste validation report first: test output, system sweep, health report, QA notes, or current stability report..."
+          />
+        )}
         <textarea
           value={workflowInput}
           onChange={(event) => setWorkflowInput(event.target.value)}
-          placeholder={selectedWorkflow === "refactor-tracker" ? "Optional note. Refactor Tracker uses tracked folder snapshots." : "Paste a diff, patch, change summary, or local context..."}
+          placeholder={selectedWorkflow === "refactor-tracker" ? "Optional note. Refactor Tracker uses tracked folder snapshots." : isAuditor ? "Optional extra code/context after validation report..." : "Paste a diff, patch, change summary, or local context..."}
         />
         <div className="intakeActions">
           <span>{workflowStatus}</span>
-          <button onClick={onRunWorkflow} disabled={busy || (selectedWorkflow !== "refactor-tracker" && !workflowInput.trim())}>Run workflow</button>
+          <button onClick={onRunWorkflow} disabled={busy || (selectedWorkflow !== "refactor-tracker" && !isAuditor && !workflowInput.trim())}>Run workflow</button>
         </div>
       </section>
       <h4>Workflow Runs</h4>
@@ -698,8 +752,27 @@ function TabContent({
           <article key={run.id}>
             <div><strong>{run.module_id}</strong><span>{run.status} · {new Date(run.created_at).toLocaleString()}</span></div>
             <p>{run.output.summary}</p>
+            {run.output.executive_verdict && <section className="auditVerdict"><strong>Executive Verdict</strong><p>{run.output.executive_verdict}</p></section>}
+            {run.output.patch_priority_order?.length ? <section><strong>Patch Priority Order</strong><List items={run.output.patch_priority_order} empty="No priority order." /></section> : null}
+            {run.output.engineer_appendix && <details className="engineerAppendix"><summary>Engineer Appendix</summary><pre className="patchPreview">{run.output.engineer_appendix}</pre></details>}
             {run.output.implementation_notes?.length ? <List items={run.output.implementation_notes} empty="No implementation notes." /> : null}
-            <List items={run.output.findings.map((finding) => `${finding.title}: ${finding.recommendation}`)} empty="No findings." />
+            <div className="workflowFindings">
+              {run.output.findings.length ? run.output.findings.map((finding) => (
+                <article key={`${finding.title}-${finding.category}-${finding.lane ?? "general"}`} className="findingCard">
+                  <div><strong>{finding.title}</strong><span>severity {finding.severity}</span></div>
+                  <div className="reasonPills">
+                    {finding.evidence_grade && <span>{finding.evidence_grade}</span>}
+                    {finding.stability_impact && <span>{finding.stability_impact}</span>}
+                    {finding.lane && <span>{finding.lane}</span>}
+                    {finding.audit_memory_status && <span>{finding.audit_memory_status}</span>}
+                    {finding.already_covered_by?.length ? <span>covered: {finding.already_covered_by.join(", ")}</span> : null}
+                  </div>
+                  <p>{finding.description}</p>
+                  <p><strong>Verify:</strong> {finding.suggested_verification ?? "Run relevant project checks."}</p>
+                  <p><strong>Recommendation:</strong> {finding.recommendation}</p>
+                </article>
+              )) : <p className="muted">No findings.</p>}
+            </div>
             {run.output.proposed_patches.length > 0 && <pre className="patchPreview">{run.output.proposed_patches.join("\n\n")}</pre>}
             {run.status === "draft" && (
               <div className="workflowActions">

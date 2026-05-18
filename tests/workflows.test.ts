@@ -27,7 +27,7 @@ describe("workflow modules", () => {
   it("registers the three MVP modules with review required by default", () => {
     const modules = getWorkflowModules();
 
-    expect(modules.map((module) => module.id)).toEqual(["pr-reviewer", "doc-writer", "refactor-tracker"]);
+    expect(modules.map((module) => module.id)).toEqual(["pr-reviewer", "doc-writer", "refactor-tracker", "systems-auditor"]);
     expect(modules.every((module) => module.review_required)).toBe(true);
   });
 
@@ -57,5 +57,53 @@ describe("workflow modules", () => {
     expect(refactor.findings.some((finding) => finding.title.includes("Unresolved marker"))).toBe(true);
     expect(fs.readFileSync(target, "utf8")).toBe("original");
     fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  it("runs Systems Auditor with validation-first evidence, coverage, lanes, and priority order", () => {
+    const output = runWorkflowModule("systems-auditor", {
+      ...overview(),
+      checks: [{ id: "c1", project_id: "p1", command: "npm test", check_type: "test", source: "package.json", confidence: 0.9, last_seen: "" }]
+    }, {
+      validationReport: "FAIL: memory retrieval regression blocked current stability.",
+      context: "TODO review routing branch.",
+      lane: "memory-retrieval",
+      preset: "universal"
+    });
+
+    expect(output.executive_verdict).toContain("current stability blocker");
+    expect(output.patch_priority_order?.length).toBeGreaterThan(0);
+    expect(output.findings[0].evidence[0]).toContain("FAIL");
+    expect(output.findings.some((finding) => finding.lane === "memory-retrieval")).toBe(true);
+    expect(output.findings.some((finding) => finding.already_covered_by?.includes("npm test"))).toBe(true);
+    expect(output.findings.every((finding) => finding.audit_memory_status)).toBe(true);
+  });
+
+  it("uses Azari authority preset without over-cleaning intentional legacy aliases", () => {
+    const output = runWorkflowModule("systems-auditor", overview(), {
+      context: "Legacy alias remains for compatibility. Safety and memory consent are documented.",
+      preset: "azari-authority",
+      lane: "safety-authority"
+    });
+
+    expect(output.findings.some((finding) => finding.title.includes("Legacy or alias surface appears intentional"))).toBe(true);
+    expect(output.findings.some((finding) => finding.title.includes("Tool authority boundary"))).toBe(true);
+    expect(output.findings.every((finding) => finding.stability_impact !== "blocks-current-stability")).toBe(true);
+  });
+
+  it("uses prior Systems Auditor runs as audit memory", () => {
+    const first = runWorkflowModule("systems-auditor", overview(), { context: "TODO review routing branch.", lane: "general" });
+    const second = runWorkflowModule("systems-auditor", { ...overview(), workflowRuns: [{
+      id: "w1",
+      project_id: "p1",
+      module_id: "systems-auditor",
+      status: "accepted",
+      input_summary: "",
+      output: first,
+      review_required: true,
+      created_at: "",
+      updated_at: ""
+    }] }, { context: "TODO review routing branch.", lane: "general" });
+
+    expect(second.findings.some((finding) => finding.audit_memory_status === "previously-flagged-open")).toBe(true);
   });
 });

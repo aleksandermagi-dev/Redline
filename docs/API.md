@@ -179,6 +179,7 @@ Built-in module ids:
 - `pr-reviewer`
 - `doc-writer`
 - `refactor-tracker`
+- `systems-auditor`
 
 Run PR Reviewer:
 
@@ -203,6 +204,19 @@ Run Refactor Tracker:
 ```
 
 Refactor Tracker uses the project's accepted folder snapshots. If no snapshot exists, the endpoint returns a clear missing-context error.
+
+Run Systems Auditor:
+
+```json
+{
+  "validationReport": "FAIL: routing regression blocked current stability.",
+  "context": "Tendril approval is documented. Legacy aliases remain for compatibility.",
+  "lane": "safety-authority",
+  "preset": "azari-authority"
+}
+```
+
+Systems Auditor inspects validation reports first, then project checks, health reports, snapshots, patch text, and context. Findings include evidence grade, stability impact, suggested verification, coverage, prior-audit memory status, and lane. It produces both an executive verdict and engineer appendix.
 
 Workflow acceptance creates normal continuity records such as events, unresolved branch suggestions, drift warnings, and reviewed implementation guidance. It does not mutate imported project files; applying a patch or fix remains a separate explicit action by a human or AI agent.
 

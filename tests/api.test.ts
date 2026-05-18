@@ -190,7 +190,7 @@ describe("project continuity api", () => {
     await request(app).post(`/api/projects/${projectId}/folder-snapshots`).send({ folderPath: projectRoot }).expect(201);
 
     const modules = await request(app).get("/api/workflows/modules").expect(200);
-    expect(modules.body.map((module: { id: string }) => module.id)).toEqual(["pr-reviewer", "doc-writer", "refactor-tracker"]);
+    expect(modules.body.map((module: { id: string }) => module.id)).toEqual(["pr-reviewer", "doc-writer", "refactor-tracker", "systems-auditor"]);
     expect(modules.body.every((module: { review_required: boolean }) => module.review_required)).toBe(true);
 
     const missing = await request(app).post(`/api/projects/${projectId}/workflows/pr-reviewer/run`).send({}).expect(400);
@@ -219,6 +219,43 @@ describe("project continuity api", () => {
     const runs = await request(app).get(`/api/projects/${projectId}/workflows/runs`).expect(200);
     expect(runs.body.some((run: { status: string }) => run.status === "rejected")).toBe(true);
     expect(runs.body.some((run: { status: string }) => run.status === "accepted")).toBe(true);
+  });
+
+  it("runs Systems Auditor with Azari preset and preserves audit memory", async () => {
+    const app = testApp();
+    const created = await request(app).post("/api/projects").send({ name: "Systems Audit Demo" }).expect(201);
+    const projectId = created.body.id;
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "pca-audit-"));
+    tempRoots.push(root);
+    fs.writeFileSync(path.join(root, "README.md"), "Run npm test and system_sweep before handoff. Safety and memory consent are documented.");
+    fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({ scripts: { test: "vitest run", system_sweep: "node tools/system_sweep.js" } }));
+    await request(app).post(`/api/projects/${projectId}/folder-snapshots`).send({ folderPath: root }).expect(201);
+
+    const first = await request(app)
+      .post(`/api/projects/${projectId}/workflows/systems-auditor/run`)
+      .send({
+        validationReport: "FAIL: routing regression blocked current stability.",
+        context: "Tendril approval is documented. Legacy alias remains for compatibility.",
+        lane: "safety-authority",
+        preset: "azari-authority"
+      })
+      .expect(201);
+    expect(first.body.output.executive_verdict).toContain("current stability blocker");
+    expect(first.body.output.findings.some((finding: { evidence_grade: string }) => finding.evidence_grade === "confirmed")).toBe(true);
+    expect(first.body.output.findings.some((finding: { suggested_verification: string }) => finding.suggested_verification.includes("system_sweep") || finding.suggested_verification.includes("npm"))).toBe(true);
+
+    const accepted = await request(app).post(`/api/projects/${projectId}/workflows/runs/${first.body.id}/accept`).send({}).expect(200);
+    expect(accepted.body.events.some((event: { source: string }) => event.source === "workflow:systems-auditor")).toBe(true);
+    expect(accepted.body.branches.length).toBeGreaterThan(0);
+    expect(accepted.body.driftWarnings.length).toBeGreaterThan(0);
+
+    const second = await request(app)
+      .post(`/api/projects/${projectId}/workflows/systems-auditor/run`)
+      .send({ validationReport: "PASS: routing regression fixed.", lane: "safety-authority", preset: "azari-authority" })
+      .expect(201);
+    expect(second.body.output.findings.some((finding: { audit_memory_status: string }) => finding.audit_memory_status === "previously-flagged-fixed" || finding.audit_memory_status === "previously-flagged-open")).toBe(true);
+
+    await request(app).post(`/api/projects/${projectId}/workflows/runs/${second.body.id}/reject`).send({ reason: "Audit noted for later." }).expect(200);
   });
 
   it("exposes the Azari Continuity Trial benchmark profile", async () => {
