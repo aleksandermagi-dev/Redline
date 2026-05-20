@@ -116,10 +116,15 @@ main {
 
 .proof,
 .painGrid,
-.offerGrid {
+.offerGrid,
+.splitGrid {
   display: grid;
   gap: 1rem;
   grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.splitGrid {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
 }
 
 .offerGrid {
@@ -180,8 +185,10 @@ article strong {
 }
 
 .pain,
+.positioning,
 .steps,
 .outcome,
+.agentProof,
 .audience,
 .afterPurchase,
 .limitations {
@@ -198,6 +205,21 @@ article strong {
 
 .checkList li {
   margin-bottom: 0.55rem;
+}
+
+.commandGrid {
+  display: grid;
+  gap: 0.8rem;
+  margin-top: 1rem;
+}
+
+.commandGrid code {
+  background: #17151f;
+  border-radius: 8px;
+  color: #fffefa;
+  display: block;
+  overflow-wrap: anywhere;
+  padding: 1rem;
 }
 
 .pricing,
@@ -264,6 +286,7 @@ footer {
   .painGrid,
   .product,
   .offerGrid,
+  .splitGrid,
   .audience,
   .timeline {
     grid-template-columns: 1fr;

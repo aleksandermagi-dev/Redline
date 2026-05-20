@@ -17,19 +17,39 @@
         </div>
       </nav>
       <section class="heroCopy">
-        <p class="eyebrow">Private beta for AI builders</p>
+        <p class="eyebrow">Early access for AI-heavy builders</p>
         <h1>Stop re-explaining your project to AI.</h1>
-        <p class="lede">Continuity Layer gives Codex, Claude, Cursor-style tools, and local agents a compact memory packet for your project: current state, decisions, drift risks, detected checks, and what changed recently.</p>
+        <p class="lede">Continuity Layer is local-first project memory for humans and agents. Scan a project, review what it found, then give Codex, Claude, Cursor-style tools, or local agents a compact continuity packet instead of another giant prompt.</p>
         <div class="actions">
           <a class="primary" id="checkoutLink" href="https://linnuteeinnovations.lemonsqueezy.com/checkout/buy/d672a3ab-665e-488d-ba78-44f59c0b0140">Get early access - $19</a>
           <a href="https://github.com/aleksandermagi-dev/ContinuityAgent">View GitHub</a>
           <a href="../docs/AGENT_SETUP.md">Read agent setup</a>
         </div>
-        <p class="note">Windows-first private beta. Local-first, SQLite-backed, and review-safe: agent writes create drafts until you approve them.</p>
+        <p class="note">Windows-first early access. Local-first, SQLite-backed, and review-safe: agent writes create drafts until you approve them.</p>
       </section>
     </header>
 
     <main>
+      <section class="positioning">
+        <div>
+          <p class="eyebrow">The promise</p>
+          <h2>Agent memory, not agent autopilot.</h2>
+          <p>Continuity Layer does not replace your coding assistant or secretly manage your repo. It gives assistants better project context: what the project is, why choices were made, which checks matter, and what needs review.</p>
+        </div>
+        <div class="splitGrid">
+          <article>
+            <span>It is</span>
+            <strong>A continuity layer</strong>
+            <p>Local project memory, health signals, detected checks, decision history, and sourced packets that an assistant can request through CLI or MCP.</p>
+          </article>
+          <article>
+            <span>It is not</span>
+            <strong>An autonomous coding agent</strong>
+            <p>No automatic patch application, no automatic command execution, no hosted sync, and no durable memory accepted without review.</p>
+          </article>
+        </div>
+      </section>
+
       <section class="pain">
         <div>
           <p class="eyebrow">The problem</p>
@@ -42,9 +62,9 @@
             <p>What the project is, why choices were made, what broke last time, and what checks matter.</p>
           </article>
           <article>
-            <span>Drift</span>
+            <span>Continuity drift</span>
             <strong>Old assumptions quietly go stale</strong>
-            <p>Goals, terminology, branches, and implementation direction can diverge without a clean review point.</p>
+            <p>Goals, terminology, branches, and implementation direction can diverge without a clean review point. Continuity Layer separates true drift from docs/copy warnings.</p>
           </article>
           <article>
             <span>Tool sprawl</span>
@@ -66,9 +86,9 @@
           <p>Keep track of why choices were made, what changed, and when a decision may need review.</p>
         </article>
         <article>
-          <span>Safety</span>
-          <strong>Drafts before memory</strong>
-          <p>Agent updates create reviewable drafts. Detected commands are recommended, not auto-run. Project files are not silently changed.</p>
+            <span>Review safety</span>
+            <strong>Drafts before memory</strong>
+            <p>Agent updates create reviewable drafts. Detected commands are recommended, not auto-run. Project files are not silently changed.</p>
         </article>
       </section>
 
@@ -76,9 +96,9 @@
         <div>
           <p class="eyebrow">What it gives an AI assistant</p>
           <h2>A memory map instead of another giant prompt.</h2>
-          <p>Scan a project once, review the generated drafts, then let your assistant request a sourced packet when it needs to continue work. The goal is fewer repeated explanations and fewer confused edits.</p>
+          <p>Scan a project once, review the generated drafts, then let your assistant request a sourced packet when it needs to continue work. The goal is fewer repeated explanations, fewer confused edits, and a cleaner handoff between sessions.</p>
           <ul class="checkList">
-            <li>Project health, detected checks, and stability risks</li>
+            <li>Project health, drift spot counts, docs/copy warnings, and validation status</li>
             <li>Decision lineage and why-layer notes</li>
             <li>CLI and MCP access for agent workflows</li>
             <li>Draft-only updates until reviewed</li>
@@ -91,8 +111,8 @@
           <ul>
             <li>Recent changes: workflow modules, desktop build, MCP access</li>
             <li>Relevant decisions: review-safe writes, local-first SQLite</li>
-            <li>Detected checks: npm test, npm run build, system sweep</li>
-            <li>Next review: drift warnings and unresolved branches</li>
+            <li>Detected checks: npm test, npm run build, npm run verify</li>
+            <li>Next review: pending drafts, docs warnings, unresolved branches</li>
           </ul>
         </div>
       </section>
@@ -130,6 +150,19 @@
         </div>
       </section>
 
+      <section class="agentProof">
+        <div>
+          <p class="eyebrow">Agent access that is provable</p>
+          <h2>Built for assistants that can ask for context instead of guessing.</h2>
+          <p>The early-access build includes both CLI and MCP surfaces. Agents can list projects, fetch packets, inspect recent changes, read decisions/checks/health/memory, and record updates as pending drafts.</p>
+        </div>
+        <div class="commandGrid">
+          <code>npm run continuity -- packet --project "My app" --budget small</code>
+          <code>npm run continuity -- update --project "My app" --note "Decision: keep writes draft-only."</code>
+          <code>npm run mcp</code>
+        </div>
+      </section>
+
       <section class="audience">
         <div>
           <p class="eyebrow">Who this is for</p>
@@ -146,7 +179,7 @@
       <section class="pricing">
         <p class="eyebrow">Paid early access</p>
         <h2>$19 for AI builders who are tired of context loss.</h2>
-        <p>Get the Windows early-access build, agent setup docs, CLI/MCP access, and a direct feedback path while the product is still small enough to shape around real users.</p>
+        <p>Get the Windows early-access build, agent setup docs, CLI/MCP access, and a direct feedback path while the product is still small enough to shape around real users. Buy it if you already feel the pain of restarting AI sessions on the same project.</p>
         <div class="offerGrid">
           <article>
             <span>Early access</span>
@@ -154,7 +187,7 @@
             <ul>
               <li>Windows desktop app</li>
               <li>Local API, CLI, and MCP agent access</li>
-              <li>Project health, drift, checks, and continuity packets</li>
+              <li>Project health, drift spots, checks, and continuity packets</li>
               <li>Founder feedback channel</li>
             </ul>
             <a class="primary" href="https://linnuteeinnovations.lemonsqueezy.com/checkout/buy/d672a3ab-665e-488d-ba78-44f59c0b0140">Get early access - $19</a>
@@ -226,6 +259,7 @@
           <li>No hosted sync, accounts, license enforcement, or in-app billing yet.</li>
           <li>Detected commands are recommended only and are not auto-run.</li>
           <li>Agent updates create reviewable drafts until accepted.</li>
+          <li>This is not an autonomous project manager or coding agent. It is memory and context infrastructure for the assistants you already use.</li>
         </ul>
       </section>
     </main>
