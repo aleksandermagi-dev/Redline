@@ -2,7 +2,7 @@ use chrono::Utc;
 use regex::Regex;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
-use std::{collections::HashSet, fs, path::{Path, PathBuf}, sync::Mutex};
+use std::{collections::{BTreeMap, HashSet}, fs, path::{Path, PathBuf}, sync::Mutex};
 use tauri::Manager;
 use uuid::Uuid;
 use walkdir::WalkDir;
@@ -74,6 +74,18 @@ fn migrate(db: &Connection) -> rusqlite::Result<()> {
           payload TEXT NOT NULL,
           accepted_at TEXT,
           created_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS extraction_decision_reviews (
+          id TEXT PRIMARY KEY,
+          project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+          draft_id TEXT NOT NULL REFERENCES extraction_drafts(id) ON DELETE CASCADE,
+          run_id TEXT NOT NULL REFERENCES extraction_runs(id) ON DELETE CASCADE,
+          event_id TEXT NOT NULL REFERENCES project_events(id) ON DELETE CASCADE,
+          decision_index INTEGER NOT NULL,
+          status TEXT NOT NULL,
+          reason TEXT NOT NULL DEFAULT '',
+          reviewed_at TEXT NOT NULL,
+          UNIQUE(project_id, draft_id, decision_index)
         );
         CREATE TABLE IF NOT EXISTS decision_records (
           id TEXT PRIMARY KEY,
@@ -156,6 +168,19 @@ fn migrate(db: &Connection) -> rusqlite::Result<()> {
           recommendations TEXT NOT NULL DEFAULT '[]',
           timestamp TEXT NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS source_memory_records (
+          id TEXT PRIMARY KEY,
+          project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+          source_kind TEXT NOT NULL,
+          title TEXT NOT NULL,
+          summary TEXT NOT NULL,
+          source_paths TEXT NOT NULL DEFAULT '[]',
+          status TEXT NOT NULL DEFAULT 'pending',
+          provenance_snapshot_id TEXT,
+          provenance_extraction_run_id TEXT,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
         CREATE TABLE IF NOT EXISTS folder_snapshots (
           id TEXT PRIMARY KEY,
           project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
@@ -186,6 +211,16 @@ fn migrate(db: &Connection) -> rusqlite::Result<()> {
           source TEXT NOT NULL,
           timestamp TEXT NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS project_validation_summaries (
+          id TEXT PRIMARY KEY,
+          project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+          status TEXT NOT NULL,
+          primary_command TEXT NOT NULL DEFAULT '',
+          detected_commands TEXT NOT NULL DEFAULT '[]',
+          last_failure_summary TEXT NOT NULL DEFAULT '',
+          source TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
         CREATE TABLE IF NOT EXISTS workflow_runs (
           id TEXT PRIMARY KEY,
           project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
@@ -205,10 +240,15 @@ fn migrate(db: &Connection) -> rusqlite::Result<()> {
     for table in ARCHIVE_TABLES {
         ensure_archive_columns(db, table)?;
     }
+    ensure_column(db, "project_health_reports", "health_model_version", "TEXT")?;
+    ensure_column(db, "extraction_drafts", "dismissed_at", "TEXT")?;
+    ensure_column(db, "extraction_drafts", "dismissed_reason", "TEXT")?;
     Ok(())
 }
 
-const ARCHIVE_TABLES: [&str; 10] = [
+const CURRENT_HEALTH_MODEL_VERSION: &str = "health-v2";
+
+const ARCHIVE_TABLES: [&str; 12] = [
     "project_events",
     "decision_records",
     "concept_nodes",
@@ -219,6 +259,8 @@ const ARCHIVE_TABLES: [&str; 10] = [
     "project_checks",
     "project_signals",
     "workflow_runs",
+    "source_memory_records",
+    "project_validation_summaries",
 ];
 
 fn is_archive_table(table: &str) -> bool {
@@ -237,18 +279,23 @@ fn memory_table(record_type: &str) -> Option<&'static str> {
         "check" => Some("project_checks"),
         "signal" => Some("project_signals"),
         "workflow" => Some("workflow_runs"),
+        "source" => Some("source_memory_records"),
+        "validation" => Some("project_validation_summaries"),
         _ => None,
     }
 }
 
 fn ensure_archive_columns(db: &Connection, table: &str) -> rusqlite::Result<()> {
+    ensure_column(db, table, "archived_at", "TEXT")?;
+    ensure_column(db, table, "archived_reason", "TEXT")?;
+    Ok(())
+}
+
+fn ensure_column(db: &Connection, table: &str, column: &str, column_type: &str) -> rusqlite::Result<()> {
     let mut stmt = db.prepare(&format!("PRAGMA table_info({table})"))?;
     let columns = stmt.query_map([], |row| row.get::<_, String>(1))?.collect::<rusqlite::Result<Vec<_>>>()?;
-    if !columns.iter().any(|name| name == "archived_at") {
-        db.execute(&format!("ALTER TABLE {table} ADD COLUMN archived_at TEXT"), [])?;
-    }
-    if !columns.iter().any(|name| name == "archived_reason") {
-        db.execute(&format!("ALTER TABLE {table} ADD COLUMN archived_reason TEXT"), [])?;
+    if !columns.iter().any(|name| name == column) {
+        db.execute(&format!("ALTER TABLE {table} ADD COLUMN {column} {column_type}"), [])?;
     }
     Ok(())
 }
@@ -304,7 +351,9 @@ fn draft_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
         "event_id": row.get::<_, String>(3)?,
         "payload": parse_json(row.get::<_, String>(4)?, json!({})),
         "accepted_at": row.get::<_, Option<String>>(5)?,
-        "created_at": row.get::<_, String>(6)?
+        "created_at": row.get::<_, String>(6)?,
+        "dismissed_at": row.get::<_, Option<String>>(7).ok().flatten(),
+        "dismissed_reason": row.get::<_, Option<String>>(8).ok().flatten()
     }))
 }
 
@@ -313,7 +362,8 @@ fn workflow_modules() -> Value {
       {"id":"pr-reviewer","name":"PR Reviewer","purpose":"Review a diff or patch for bugs, tests, security, regressions, and maintainability issues.","trigger_type":"patch","required_context":["diff or patch text"],"output_type":"review-report","risk_level":"medium","review_required":true},
       {"id":"doc-writer","name":"Doc Writer","purpose":"Detect documentation drift and draft README/docs/docstring updates.","trigger_type":"change-notes","required_context":["change summary or patch text"],"output_type":"documentation-draft","risk_level":"low","review_required":true},
       {"id":"refactor-tracker","name":"Refactor Tracker","purpose":"Find TODO/FIXME, large files, duplicate-looking patterns, and maintainability risks.","trigger_type":"project-snapshot","required_context":["tracked folder snapshot"],"output_type":"refactor-report","risk_level":"medium","review_required":true},
-      {"id":"systems-auditor","name":"Systems Auditor","purpose":"Run a validation-grounded continuity/stability audit with evidence grades, lane specialization, and prior-audit memory.","trigger_type":"manual","required_context":["validation report, project checks, health report, folder snapshot, patch, or context"],"output_type":"review-report","risk_level":"high","review_required":true}
+      {"id":"systems-auditor","name":"Systems Auditor","purpose":"Run a validation-grounded continuity/stability audit with evidence grades, lane specialization, and prior-audit memory.","trigger_type":"manual","required_context":["validation report, project checks, health report, folder snapshot, patch, or context"],"output_type":"review-report","risk_level":"high","review_required":true},
+      {"id":"continuity-qa","name":"Continuity QA","purpose":"Inspect Continuity Layer memory itself for floods, stale summaries, noisy drafts, duplicate source memory, stale health, and save/review issues.","trigger_type":"manual","required_context":["project memory, snapshots, health, checks, and workflow history"],"output_type":"review-report","risk_level":"medium","review_required":true}
     ])
 }
 
@@ -326,17 +376,24 @@ fn extraction_payload(note: &str, source: &str) -> Value {
     let mut drift = Vec::new();
     for line in note.lines().map(str::trim).filter(|line| !line.is_empty()) {
         let l = line.to_lowercase();
-        if l.contains("todo") || l.contains("task") || l.contains("need to") || l.contains("implement") {
+        if is_readme_product_noise(line) {
+            continue;
+        }
+        if Regex::new(r"(?i)^(todo|task|next|blocked|fix|implement|build)\s*:").unwrap().is_match(line)
+            || Regex::new(r"(?i)\b(need to|needs to|must|should)\s+(fix|implement|build|wire|add|review|test)\b").unwrap().is_match(line)
+            || Regex::new(r"(?i)\b(blocked|waiting|stuck)\b").unwrap().is_match(line) {
             tasks.push(json!({"task": line, "status": if l.contains("block") {"blocked"} else {"active"}, "priority": 3, "rationale": "Extracted from project update.", "linked_decision": "", "blocker_reason": if l.contains("block") {line} else {""}, "source": source}));
         }
         if l.contains("decided") || l.contains("decision") || l.contains("because") || l.contains("rationale") {
             decisions.push(json!({"decision": line, "rationale": "Heuristic extraction from update context.", "constraints": [], "tradeoffs": [], "alternatives_considered": [], "failed_paths": [], "served_goal": "", "reversal_conditions": [], "confidence": 0.58, "source": source}));
         }
-        if l.contains("branch") || l.contains("unresolved") || l.contains("later") || l.contains("option") {
+        if Regex::new(r"(?i)^(branch|option|unresolved|open path|future path)\s*:").unwrap().is_match(line)
+            || Regex::new(r"(?i)\b(unresolved|open path|future path|maybe|option)\b").unwrap().is_match(line)
+            || Regex::new(r"(?i)\b(explore|consider)\b.{0,80}\b(later|future|path|option)\b").unwrap().is_match(line) {
             branches.push(json!({"branch_name": line.chars().take(64).collect::<String>(), "description": line, "status": "unresolved", "reason_created": "Extracted as an unresolved path.", "current_summary": line, "linked_decisions": [], "source": source}));
         }
     }
-    if lowered.contains("no longer") || lowered.contains("changed") || lowered.contains("drift") || lowered.contains("conflict") {
+    if lowered.contains("no longer") || lowered.contains("changed direction") || lowered.contains("pivot") || lowered.contains("instead") || lowered.contains("used to") || lowered.contains("conflict") {
         drift.push(json!({"drift_type": "direction-change", "description": "Update language suggests the project direction or assumptions changed.", "severity": 2, "evidence": [summary], "suggested_review": "Review why the change happened and whether old decisions still hold.", "source": source}));
     }
     json!({
@@ -355,8 +412,19 @@ fn list_projects(state: tauri::State<'_, AppState>) -> Result<Value, String> {
     let db = state.db.lock().map_err(app_error)?;
     let mut stmt = db.prepare("SELECT id,name,description,category,status,created_at,updated_at,goals,current_state_summary,health_score,tags FROM projects ORDER BY updated_at DESC").map_err(app_error)?;
     let rows = stmt.query_map([], project_row).map_err(app_error)?;
-    let items: rusqlite::Result<Vec<_>> = rows.collect();
-    Ok(json!(items.map_err(app_error)?))
+    let mut items = rows.collect::<rusqlite::Result<Vec<_>>>().map_err(app_error)?;
+    for item in &mut items {
+        if item["health_score"].as_i64().unwrap_or(0) > 0 && latest_health_is_legacy(&db, item["id"].as_str().unwrap_or("")) {
+            item["health_score"] = json!(0);
+        }
+    }
+    Ok(json!(items))
+}
+
+fn is_readme_product_noise(text: &str) -> bool {
+    Regex::new(r"(?i)(tracks? not just what changed|why it changed|why your project evolved|shared project memory|local-first project continuity|continuity layer is|long-running,?\s+evolving work|stop re-explaining your project)")
+        .unwrap()
+        .is_match(text)
 }
 
 #[tauri::command]
@@ -406,7 +474,7 @@ fn get_overview(state: tauri::State<'_, AppState>, project_id: String) -> Result
 fn overview_value(db: &Connection, project_id: &str) -> rusqlite::Result<Value> {
     let project = get_project_value(db, project_id)?.ok_or(rusqlite::Error::QueryReturnedNoRows)?;
     let events = query_values(db, "SELECT id,project_id,event_type,summary,source,timestamp,related_decision_ids,related_task_ids FROM project_events WHERE project_id=? AND archived_at IS NULL ORDER BY timestamp DESC", project_id, event_row)?;
-    let drafts = query_values(db, "SELECT id,run_id,project_id,event_id,payload,accepted_at,created_at FROM extraction_drafts WHERE project_id=? AND accepted_at IS NULL ORDER BY created_at DESC", project_id, draft_row)?;
+    let drafts = query_values(db, "SELECT id,run_id,project_id,event_id,payload,accepted_at,created_at,dismissed_at,dismissed_reason FROM extraction_drafts WHERE project_id=? AND accepted_at IS NULL AND dismissed_at IS NULL ORDER BY created_at DESC", project_id, draft_row)?;
     Ok(json!({
         "project": project,
         "events": events,
@@ -421,6 +489,8 @@ fn overview_value(db: &Connection, project_id: &str) -> rusqlite::Result<Value> 
         "checks": query_json_table(db, "project_checks", project_id)?,
         "signals": query_json_table(db, "project_signals", project_id)?,
         "workflowRuns": query_workflow_runs(db, project_id)?,
+        "sourceMemory": query_json_table(db, "source_memory_records", project_id)?.into_iter().filter(|item| item["status"].as_str().unwrap_or("") == "active").collect::<Vec<_>>(),
+        "validationSummary": validation_summary_value(db, project_id)?,
         "archived_memory_count": archived_memory_count(db, project_id)?
     }))
 }
@@ -433,6 +503,33 @@ fn query_json_table_all(db: &Connection, table: &str, project_id: &str) -> rusql
     query_json_table_internal(db, table, project_id, true)
 }
 
+fn validation_summary_value(db: &Connection, project_id: &str) -> rusqlite::Result<Value> {
+    let existing = query_json_table(db, "project_validation_summaries", project_id)?.into_iter().next();
+    if let Some(summary) = existing {
+        return Ok(enrich_validation(summary));
+    }
+    refresh_validation_summary_db(db, project_id, None, None, None)
+}
+
+fn refresh_validation_summary_db(db: &Connection, project_id: &str, status: Option<&str>, failure: Option<&str>, source: Option<&str>) -> rusqlite::Result<Value> {
+    let checks = query_json_table(db, "project_checks", project_id)?;
+    let primary = checks.iter()
+        .find(|check| check["check_type"].as_str().unwrap_or("") == "validation")
+        .or_else(|| checks.iter().find(|check| check["check_type"].as_str().unwrap_or("") == "test"))
+        .or_else(|| checks.iter().find(|check| check["check_type"].as_str().unwrap_or("") == "build"))
+        .or_else(|| checks.first());
+    let status = status.unwrap_or_else(|| if checks.iter().any(|check| ["test", "validation"].contains(&check["check_type"].as_str().unwrap_or(""))) { "unknown" } else { "needs-setup" });
+    let ts = now();
+    db.execute("UPDATE project_validation_summaries SET archived_at=?, archived_reason=? WHERE project_id=? AND archived_at IS NULL", params![ts, "Replaced by refreshed validation summary.", project_id])?;
+    let detected = checks.iter().map(|check| json!({"command": check["command"], "check_type": check["check_type"], "source": check["source"], "confidence": check["confidence"]})).collect::<Vec<_>>();
+    let summary_id = id();
+    db.execute(
+        "INSERT INTO project_validation_summaries (id,project_id,status,primary_command,detected_commands,last_failure_summary,source,updated_at) VALUES (?,?,?,?,?,?,?,?)",
+        params![summary_id, project_id, status, primary.and_then(|item| item["command"].as_str()).unwrap_or(""), json_text(json!(detected)), failure.unwrap_or(""), source.unwrap_or("detected-checks"), ts],
+    )?;
+    Ok(enrich_validation(query_json_table(db, "project_validation_summaries", project_id)?.into_iter().next().unwrap_or(json!({}))))
+}
+
 fn query_json_table_internal(db: &Connection, table: &str, project_id: &str, include_archived: bool) -> rusqlite::Result<Vec<Value>> {
     let active_filter = if is_archive_table(table) && !include_archived { " AND archived_at IS NULL" } else { "" };
     let sql = format!("SELECT * FROM {table} WHERE project_id=?{active_filter} ORDER BY rowid DESC");
@@ -443,7 +540,7 @@ fn query_json_table_internal(db: &Connection, table: &str, project_id: &str, inc
         for (index, name) in names.iter().enumerate() {
             let text: rusqlite::Result<String> = row.get(index);
             if let Ok(value) = text {
-                if matches!(name.as_str(), "goals" | "tags" | "constraints" | "tradeoffs" | "alternatives_considered" | "failed_paths" | "reversal_conditions" | "related_concepts" | "linked_decisions" | "evidence" | "recommendations" | "tracked_extensions" | "files") {
+                if matches!(name.as_str(), "goals" | "tags" | "constraints" | "tradeoffs" | "alternatives_considered" | "failed_paths" | "reversal_conditions" | "related_concepts" | "linked_decisions" | "evidence" | "recommendations" | "tracked_extensions" | "files" | "source_paths" | "detected_commands") {
                     object.insert(name.clone(), parse_json(value, json!([])));
                 } else {
                     object.insert(name.clone(), json!(value));
@@ -463,7 +560,69 @@ fn query_json_table_internal(db: &Connection, table: &str, project_id: &str, inc
 
 fn latest_health(db: &Connection, project_id: &str) -> rusqlite::Result<Option<Value>> {
     let reports = query_json_table(db, "project_health_reports", project_id)?;
-    Ok(reports.into_iter().next())
+    Ok(reports.into_iter().next().map(enrich_health))
+}
+
+fn enrich_health(mut report: Value) -> Value {
+    let continuity = report["continuity_score"].as_i64().unwrap_or(0);
+    let drift = report["drift_score"].as_i64().unwrap_or(0);
+    report["health_interpretation"] = json!(continuity_explanation(continuity));
+    report["drift_interpretation"] = json!(drift_explanation(drift));
+    report["result_meaning"] = json!("Health summarizes accepted Continuity Layer memory. It helps you choose what to review next; it does not prove tests pass.");
+    report
+}
+
+fn enrich_validation(mut summary: Value) -> Value {
+    summary["validation_interpretation"] = json!(validation_explanation(&summary));
+    summary
+}
+
+fn continuity_explanation(score: i64) -> String {
+    if score >= 90 {
+        "Strong: the project has clear memory, recent context, and few obvious blockers.".to_string()
+    } else if score >= 75 {
+        "Healthy: the project is understandable, with a few items worth reviewing.".to_string()
+    } else if score >= 60 {
+        "Needs review: the project can be followed, but unresolved work or missing checks may slow people down.".to_string()
+    } else if score >= 40 {
+        "Fragile: important context may be missing, stale, blocked, or spread across too many places.".to_string()
+    } else {
+        "At risk: do not rely on this project memory until the missing context, blockers, or drift are reviewed.".to_string()
+    }
+}
+
+fn drift_explanation(score: i64) -> String {
+    if score <= 20 {
+        "Low drift: the project direction looks mostly stable.".to_string()
+    } else if score <= 45 {
+        "Some drift: there are open paths or small risks to review before major work.".to_string()
+    } else if score <= 70 {
+        "High drift: the project may be changing faster than its reasoning is being recorded.".to_string()
+    } else {
+        "Serious drift: pause and review the project direction before trusting this context.".to_string()
+    }
+}
+
+fn validation_explanation(summary: &Value) -> String {
+    let command = summary["primary_command"].as_str().unwrap_or("");
+    let suffix = if command.is_empty() { String::new() } else { format!(" Recommended next command: {command}.") };
+    match summary["status"].as_str().unwrap_or("unknown") {
+        "passing" => format!("Passing: the last known validation state was good.{suffix}"),
+        "failing" => format!("Failing: something needs attention before this project should be treated as stable.{}{}", if summary["last_failure_summary"].as_str().unwrap_or("").is_empty() { "" } else { " Last issue: " }, summary["last_failure_summary"].as_str().unwrap_or("")) + &suffix,
+        "stale" => format!("Stale: validation exists, but it may no longer reflect the current project state.{suffix}"),
+        "needs-setup" => "Needs setup: Continuity Layer has not found a clear test, build, or validation command yet.".to_string(),
+        _ => format!("Unknown: checks were detected, but no one has recorded whether they pass or fail yet.{suffix}")
+    }
+}
+
+fn latest_health_is_legacy(db: &Connection, project_id: &str) -> bool {
+    db.query_row(
+        "SELECT health_model_version FROM project_health_reports WHERE project_id=? ORDER BY timestamp DESC LIMIT 1",
+        [project_id],
+        |row| row.get::<_, Option<String>>(0),
+    )
+    .map(|version| version.as_deref() != Some(CURRENT_HEALTH_MODEL_VERSION))
+    .unwrap_or(false)
 }
 
 fn query_workflow_runs(db: &Connection, project_id: &str) -> rusqlite::Result<Vec<Value>> {
@@ -508,7 +667,7 @@ fn create_event_and_draft(db: &Connection, project_id: &str, event_type: &str, n
 #[tauri::command]
 fn accept_extraction(state: tauri::State<'_, AppState>, project_id: String, run_id: String, _input: Value) -> Result<Value, String> {
     let db = state.db.lock().map_err(app_error)?;
-    let draft: Value = db.query_row("SELECT id,event_id,payload FROM extraction_drafts WHERE project_id=? AND run_id=? AND accepted_at IS NULL", params![project_id, run_id], |row| {
+    let draft: Value = db.query_row("SELECT id,event_id,payload FROM extraction_drafts WHERE project_id=? AND run_id=? AND accepted_at IS NULL AND dismissed_at IS NULL", params![project_id, run_id], |row| {
         Ok(json!({"id": row.get::<_, String>(0)?, "event_id": row.get::<_, String>(1)?, "payload": parse_json(row.get::<_, String>(2)?, json!({}))}))
     }).map_err(app_error)?;
     let ts = now();
@@ -517,31 +676,208 @@ fn accept_extraction(state: tauri::State<'_, AppState>, project_id: String, run_
     if let Some(summary) = payload["projectSummary"].as_str() {
         db.execute("UPDATE projects SET current_state_summary=?, updated_at=? WHERE id=?", params![summary, ts, project_id]).map_err(app_error)?;
     }
-    insert_payload_records(&db, &project_id, event_id, &run_id, payload)?;
+    insert_payload_records(&db, &project_id, draft["id"].as_str().unwrap_or(""), event_id, &run_id, payload)?;
     db.execute("UPDATE extraction_drafts SET accepted_at=? WHERE project_id=? AND run_id=?", params![ts, project_id, run_id]).map_err(app_error)?;
     db.execute("UPDATE extraction_runs SET status='accepted' WHERE project_id=? AND id=?", params![project_id, run_id]).map_err(app_error)?;
     overview_value(&db, &project_id).map_err(app_error)
 }
 
-fn insert_payload_records(db: &Connection, project_id: &str, event_id: &str, run_id: &str, payload: &Value) -> Result<(), String> {
+fn insert_payload_records(db: &Connection, project_id: &str, draft_id: &str, event_id: &str, run_id: &str, payload: &Value) -> Result<(), String> {
     let ts = now();
-    for item in payload["decisions"].as_array().unwrap_or(&Vec::new()) {
-        db.execute("INSERT INTO decision_records (id,project_id,decision,rationale,constraints,tradeoffs,alternatives_considered,failed_paths,served_goal,reversal_conditions,confidence,source,timestamp,provenance_event_id,provenance_extraction_run_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-            params![id(), project_id, item["decision"].as_str().unwrap_or("Decision"), item["rationale"].as_str().unwrap_or(""), json_text(item["constraints"].clone()), json_text(item["tradeoffs"].clone()), json_text(item["alternatives_considered"].clone()), json_text(item["failed_paths"].clone()), item["served_goal"].as_str().unwrap_or(""), json_text(item["reversal_conditions"].clone()), item["confidence"].as_f64().unwrap_or(0.55), item["source"].as_str().unwrap_or("draft"), ts, event_id, run_id]).map_err(app_error)?;
+    let empty = Vec::new();
+    for (index, item) in payload["decisions"].as_array().unwrap_or(&empty).iter().enumerate() {
+        if !draft_id.is_empty() && has_decision_review(db, project_id, draft_id, index as i64)? {
+            continue;
+        }
+        insert_decision_record(db, project_id, event_id, run_id, item, &ts)?;
     }
-    for item in payload["branches"].as_array().unwrap_or(&Vec::new()) {
+    for item in payload["branches"].as_array().unwrap_or(&empty) {
         db.execute("INSERT INTO branch_records (id,project_id,branch_name,description,status,reason_created,current_summary,linked_decisions,timestamp,provenance_event_id,provenance_extraction_run_id) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
             params![id(), project_id, item["branch_name"].as_str().unwrap_or("Unresolved branch"), item["description"].as_str().unwrap_or(""), item["status"].as_str().unwrap_or("unresolved"), item["reason_created"].as_str().unwrap_or("Draft accepted."), item["current_summary"].as_str().unwrap_or(""), json_text(item["linked_decisions"].clone()), ts, event_id, run_id]).map_err(app_error)?;
     }
-    for item in payload["tasks"].as_array().unwrap_or(&Vec::new()) {
+    for item in payload["tasks"].as_array().unwrap_or(&empty) {
         db.execute("INSERT INTO task_records (id,project_id,task,status,priority,rationale,linked_decision,blocker_reason,created_at,updated_at,provenance_event_id,provenance_extraction_run_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
             params![id(), project_id, item["task"].as_str().unwrap_or("Task"), item["status"].as_str().unwrap_or("active"), item["priority"].as_i64().unwrap_or(3), item["rationale"].as_str().unwrap_or(""), item["linked_decision"].as_str().unwrap_or(""), item["blocker_reason"].as_str().unwrap_or(""), ts, ts, event_id, run_id]).map_err(app_error)?;
     }
-    for item in payload["driftWarnings"].as_array().unwrap_or(&Vec::new()) {
+    for item in payload["driftWarnings"].as_array().unwrap_or(&empty) {
         db.execute("INSERT INTO drift_warnings (id,project_id,drift_type,description,severity,evidence,suggested_review,timestamp,provenance_event_id,provenance_extraction_run_id) VALUES (?,?,?,?,?,?,?,?,?,?)",
             params![id(), project_id, item["drift_type"].as_str().unwrap_or("drift"), item["description"].as_str().unwrap_or(""), item["severity"].as_i64().unwrap_or(2), json_text(item["evidence"].clone()), item["suggested_review"].as_str().unwrap_or("Review this item."), ts, event_id, run_id]).map_err(app_error)?;
     }
     Ok(())
+}
+
+#[tauri::command]
+fn get_decision_review(state: tauri::State<'_, AppState>, project_id: String) -> Result<Value, String> {
+    let db = state.db.lock().map_err(app_error)?;
+    decision_review_value(&db, &project_id)
+}
+
+#[tauri::command]
+fn approve_decision_suggestion(state: tauri::State<'_, AppState>, project_id: String, draft_id: String, decision_index: i64) -> Result<Value, String> {
+    let db = state.db.lock().map_err(app_error)?;
+    let draft = pending_draft_by_id(&db, &project_id, &draft_id)?.ok_or_else(|| "Decision suggestion not found.".to_string())?;
+    if has_decision_review(&db, &project_id, &draft_id, decision_index)? {
+        return Err("Decision suggestion already reviewed.".to_string());
+    }
+    let decision = draft["payload"]["decisions"].as_array()
+        .and_then(|items| items.get(decision_index as usize))
+        .ok_or_else(|| "Decision suggestion not found.".to_string())?;
+    let ts = now();
+    insert_decision_record(&db, &project_id, draft["event_id"].as_str().unwrap_or(""), draft["run_id"].as_str().unwrap_or(""), decision, &ts)?;
+    db.execute(
+        "INSERT INTO extraction_decision_reviews (id,project_id,draft_id,run_id,event_id,decision_index,status,reason,reviewed_at) VALUES (?,?,?,?,?,?,?,?,?)",
+        params![id(), project_id, draft_id, draft["run_id"].as_str().unwrap_or(""), draft["event_id"].as_str().unwrap_or(""), decision_index, "approved", "", ts]
+    ).map_err(app_error)?;
+    db.execute("UPDATE projects SET updated_at=? WHERE id=?", params![now(), project_id]).map_err(app_error)?;
+    decision_review_value(&db, &project_id)
+}
+
+#[tauri::command]
+fn dismiss_decision_suggestion(state: tauri::State<'_, AppState>, project_id: String, draft_id: String, decision_index: i64, input: Value) -> Result<Value, String> {
+    let db = state.db.lock().map_err(app_error)?;
+    let draft = pending_draft_by_id(&db, &project_id, &draft_id)?.ok_or_else(|| "Decision suggestion not found.".to_string())?;
+    if has_decision_review(&db, &project_id, &draft_id, decision_index)? {
+        return Err("Decision suggestion already reviewed.".to_string());
+    }
+    if draft["payload"]["decisions"].as_array().and_then(|items| items.get(decision_index as usize)).is_none() {
+        return Err("Decision suggestion not found.".to_string());
+    }
+    let ts = now();
+    let reason = input["reason"].as_str().unwrap_or("Dismissed from Decision Review.");
+    db.execute(
+        "INSERT INTO extraction_decision_reviews (id,project_id,draft_id,run_id,event_id,decision_index,status,reason,reviewed_at) VALUES (?,?,?,?,?,?,?,?,?)",
+        params![id(), project_id, draft_id, draft["run_id"].as_str().unwrap_or(""), draft["event_id"].as_str().unwrap_or(""), decision_index, "dismissed", reason, ts]
+    ).map_err(app_error)?;
+    db.execute("UPDATE projects SET updated_at=? WHERE id=?", params![now(), project_id]).map_err(app_error)?;
+    decision_review_value(&db, &project_id)
+}
+
+fn pending_draft_by_id(db: &Connection, project_id: &str, draft_id: &str) -> Result<Option<Value>, String> {
+    db.query_row(
+        "SELECT id,run_id,event_id,payload,created_at FROM extraction_drafts WHERE project_id=? AND id=? AND accepted_at IS NULL AND dismissed_at IS NULL",
+        params![project_id, draft_id],
+        |row| {
+            Ok(json!({
+                "id": row.get::<_, String>(0)?,
+                "run_id": row.get::<_, String>(1)?,
+                "event_id": row.get::<_, String>(2)?,
+                "payload": parse_json(row.get::<_, String>(3)?, json!({})),
+                "created_at": row.get::<_, String>(4)?
+            }))
+        }
+    ).optional().map_err(app_error)
+}
+
+fn decision_review_value(db: &Connection, project_id: &str) -> Result<Value, String> {
+    let project_exists: Option<String> = db.query_row("SELECT id FROM projects WHERE id=?", params![project_id], |row| row.get(0)).optional().map_err(app_error)?;
+    if project_exists.is_none() {
+        return Err("Project not found.".to_string());
+    }
+    let mut reviews = BTreeMap::new();
+    let mut review_stmt = db.prepare("SELECT draft_id,decision_index,status,reason,reviewed_at FROM extraction_decision_reviews WHERE project_id=?").map_err(app_error)?;
+    let review_rows = review_stmt.query_map(params![project_id], |row| {
+        Ok(json!({
+            "draft_id": row.get::<_, String>(0)?,
+            "decision_index": row.get::<_, i64>(1)?,
+            "status": row.get::<_, String>(2)?,
+            "reason": row.get::<_, String>(3)?,
+            "reviewed_at": row.get::<_, String>(4)?
+        }))
+    }).map_err(app_error)?;
+    for row in review_rows {
+        let value = row.map_err(app_error)?;
+        reviews.insert(format!("{}:{}", value["draft_id"].as_str().unwrap_or(""), value["decision_index"].as_i64().unwrap_or(-1)), value);
+    }
+
+    let mut groups: BTreeMap<String, Value> = BTreeMap::new();
+    let mut pending_count = 0;
+    let mut dismissed_count = 0;
+    let mut draft_stmt = db.prepare("SELECT id,run_id,event_id,payload,created_at FROM extraction_drafts WHERE project_id=? AND accepted_at IS NULL AND dismissed_at IS NULL ORDER BY created_at DESC").map_err(app_error)?;
+    let draft_rows = draft_stmt.query_map(params![project_id], |row| {
+        Ok(json!({
+            "id": row.get::<_, String>(0)?,
+            "run_id": row.get::<_, String>(1)?,
+            "event_id": row.get::<_, String>(2)?,
+            "payload": parse_json(row.get::<_, String>(3)?, json!({})),
+            "created_at": row.get::<_, String>(4)?
+        }))
+    }).map_err(app_error)?;
+    for draft_row in draft_rows {
+        let draft = draft_row.map_err(app_error)?;
+        let empty = Vec::new();
+        for (index, decision) in draft["payload"]["decisions"].as_array().unwrap_or(&empty).iter().enumerate() {
+            let review_key = format!("{}:{}", draft["id"].as_str().unwrap_or(""), index);
+            let review = reviews.get(&review_key);
+            let status = review.and_then(|item| item["status"].as_str()).unwrap_or("pending");
+            if status == "dismissed" {
+                dismissed_count += 1;
+            }
+            if status != "pending" {
+                continue;
+            }
+            pending_count += 1;
+            let (issue_key, issue_title) = decision_issue(
+                decision["decision"].as_str().unwrap_or(""),
+                decision["served_goal"].as_str().unwrap_or(""),
+                decision["source"].as_str().unwrap_or("")
+            );
+            let suggestion = json!({
+                "draft_id": draft["id"].as_str().unwrap_or(""),
+                "run_id": draft["run_id"].as_str().unwrap_or(""),
+                "event_id": draft["event_id"].as_str().unwrap_or(""),
+                "decision_index": index,
+                "issue_key": issue_key,
+                "issue_title": issue_title,
+                "decision": decision,
+                "source": decision["source"].as_str().unwrap_or("draft"),
+                "created_at": draft["created_at"].as_str().unwrap_or(""),
+                "review_status": "pending"
+            });
+            let group = groups.entry(issue_key.clone()).or_insert_with(|| json!({"issue_key": issue_key, "issue_title": issue_title, "suggestions": []}));
+            group["suggestions"].as_array_mut().unwrap().push(suggestion);
+        }
+    }
+    let accepted_count: i64 = db.query_row("SELECT COUNT(*) FROM decision_records WHERE project_id=? AND archived_at IS NULL", params![project_id], |row| row.get(0)).map_err(app_error)?;
+    let mut group_values: Vec<Value> = groups.into_values().collect();
+    group_values.sort_by(|a, b| b["suggestions"].as_array().map(|items| items.len()).unwrap_or(0).cmp(&a["suggestions"].as_array().map(|items| items.len()).unwrap_or(0)));
+    Ok(json!({
+        "project_id": project_id,
+        "generated_at": now(),
+        "accepted_decision_count": accepted_count,
+        "pending_decision_count": pending_count,
+        "dismissed_decision_count": dismissed_count,
+        "groups": group_values
+    }))
+}
+
+fn decision_issue(decision: &str, served_goal: &str, source: &str) -> (String, String) {
+    let text = format!("{served_goal} {decision} {source}").to_lowercase();
+    let stop = ["decision", "because", "should", "project", "review", "using", "with", "from", "this", "that", "keep"];
+    let mut words = Vec::new();
+    for word in Regex::new(r"\b[a-z0-9][a-z0-9-]{3,}\b").unwrap().find_iter(&text) {
+        let value = word.as_str();
+        if !stop.contains(&value) {
+            words.push(value.to_string());
+        }
+        if words.len() >= 3 {
+            break;
+        }
+    }
+    let key = if words.is_empty() { "general".to_string() } else { words.join("-") };
+    let title = if !served_goal.trim().is_empty() {
+        served_goal.to_string()
+    } else if words.is_empty() {
+        "General project rationale".to_string()
+    } else {
+        words.iter().map(|word| {
+            let mut chars = word.chars();
+            match chars.next() {
+                Some(first) => format!("{}{}", first.to_uppercase(), chars.as_str()),
+                None => String::new()
+            }
+        }).collect::<Vec<_>>().join(" ")
+    };
+    (key.chars().take(80).collect(), title)
 }
 
 #[tauri::command]
@@ -588,15 +924,16 @@ fn scan_path(root: &Path) -> Result<Value, String> {
         let rel = path.strip_prefix(root).unwrap_or(path).to_string_lossy().replace('\\', "/");
         files.push(json!({"path": rel, "size": size, "kind": "text", "excerpt": text.chars().take(4000).collect::<String>()}));
     }
+    files.sort_by_key(|file| project_file_priority(file["path"].as_str().unwrap_or("")));
     let candidate = candidate_from_files(root, files)?;
     let mut warnings = Vec::new();
     if ignored_count > 0 {
-        warnings.push(json!({"code":"generated-folders-skipped","message": format!("Skipped {ignored_count} generated/cache folder(s)."),"severity":"info"}));
+        warnings.push(json!({"code":"generated-folders-skipped","message": format!("Skipped {ignored_count} generated/cache folder(s)."),"severity":"info","warning_explanation":"Continuity Layer skipped generated/cache folders so scan results stay focused on source and docs."}));
     }
     if unreadable_count > 0 {
-        warnings.push(json!({"code":"unreadable-files-skipped","message": format!("Skipped {unreadable_count} unreadable file(s)."),"severity":"info"}));
+        warnings.push(json!({"code":"unreadable-files-skipped","message": format!("Skipped {unreadable_count} unreadable file(s)."),"severity":"info","warning_explanation":"Some files could not be read. They were skipped safely; the scan can still be useful."}));
     }
-    let candidates = if candidate["confidence"].as_f64().unwrap_or(0.0) > 0.15 { vec![candidate] } else { warnings.push(json!({"code":"no-candidates","message":"No strong project root found.","severity":"warning"})); Vec::new() };
+    let candidates = if candidate["confidence"].as_f64().unwrap_or(0.0) > 0.15 { vec![candidate] } else { warnings.push(json!({"code":"no-candidates","message":"No strong project root found.","severity":"warning","warning_explanation":"No strong project root was found. Try selecting a folder with a README, package/config file, or source entrypoint."})); Vec::new() };
     Ok(json!({"candidates": candidates, "warnings": warnings, "ignored_folder_count": ignored_count, "unreadable_file_count": unreadable_count, "scanned_at": now()}))
 }
 
@@ -638,11 +975,12 @@ fn candidate_from_files(root: &Path, files: Vec<Value>) -> Result<Value, String>
             signals.push(json!({"signal_type":"why-layer","label":"Why-layer docs","description":"Project contains reasoning or architecture notes that may preserve decision context.","severity":1,"source":path}));
         }
         let text = excerpt.to_lowercase();
-        if text.contains("system_sweep") || text.contains("validation") || text.contains("health check") {
+        if !lower.ends_with(".json") && (text.contains("system_sweep") || text.contains("validation") || text.contains("health check")) {
             reasons.push("validation command");
             checks.push(json!({"command":"system_sweep or validation command referenced in docs","check_type":"validation","source":path,"confidence":0.72}));
         }
     }
+    checks = filter_low_value_checks(dedupe_checks(checks));
     reasons.sort();
     reasons.dedup();
     let confidence = (0.25 + reasons.len() as f64 * 0.11 + checks.len() as f64 * 0.06).min(0.95);
@@ -674,6 +1012,140 @@ fn detect_package_checks(text: &str, source: &str) -> Vec<Value> {
     checks
 }
 
+fn project_file_priority(file_path: &str) -> i32 {
+    let lower = file_path.replace('\\', "/").to_lowercase();
+    if Regex::new(r"^(readme\.md|readme\.txt|package\.json|pyproject\.toml|cargo\.toml|requirements\.txt|tsconfig\.json|vite\.config\.ts|vitest\.config\.ts)$").unwrap().is_match(&lower) {
+        return 0;
+    }
+    if lower == "src-tauri/cargo.toml" || lower == "src-tauri/tauri.conf.json" {
+        return 1;
+    }
+    if lower.starts_with("docs/") {
+        return 2;
+    }
+    if Regex::new(r"^(client|server|shared|scripts|src-tauri/src)/").unwrap().is_match(&lower) {
+        return 3;
+    }
+    if lower.starts_with("tests/") {
+        return 4;
+    }
+    if lower.starts_with("fixtures/") {
+        return 8;
+    }
+    if Regex::new(r"(conversation|backup|export|logs?/)").unwrap().is_match(&lower) {
+        return 9;
+    }
+    6
+}
+
+fn insert_source_memory_for_snapshot(db: &Connection, project_id: &str, snapshot_id: &str, files: &Value) -> Result<(), String> {
+    let ts = now();
+    for item in source_memory_drafts(files).into_iter().take(24) {
+        db.execute("INSERT INTO source_memory_records (id,project_id,source_kind,title,summary,source_paths,status,provenance_snapshot_id,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
+            params![id(), project_id, item["source_kind"].as_str().unwrap_or("text"), item["title"].as_str().unwrap_or("Source summary"), item["summary"].as_str().unwrap_or(""), json_text(item["source_paths"].clone()), "pending", snapshot_id, ts, ts]).map_err(app_error)?;
+    }
+    Ok(())
+}
+
+fn insert_decision_record(db: &Connection, project_id: &str, event_id: &str, run_id: &str, item: &Value, ts: &str) -> Result<(), String> {
+    db.execute("INSERT INTO decision_records (id,project_id,decision,rationale,constraints,tradeoffs,alternatives_considered,failed_paths,served_goal,reversal_conditions,confidence,source,timestamp,provenance_event_id,provenance_extraction_run_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        params![id(), project_id, item["decision"].as_str().unwrap_or("Decision"), item["rationale"].as_str().unwrap_or(""), json_text(item["constraints"].clone()), json_text(item["tradeoffs"].clone()), json_text(item["alternatives_considered"].clone()), json_text(item["failed_paths"].clone()), item["served_goal"].as_str().unwrap_or(""), json_text(item["reversal_conditions"].clone()), item["confidence"].as_f64().unwrap_or(0.55), item["source"].as_str().unwrap_or("draft"), ts, event_id, run_id]).map_err(app_error)?;
+    Ok(())
+}
+
+fn has_decision_review(db: &Connection, project_id: &str, draft_id: &str, decision_index: i64) -> Result<bool, String> {
+    let exists: Option<String> = db.query_row(
+        "SELECT id FROM extraction_decision_reviews WHERE project_id=? AND draft_id=? AND decision_index=?",
+        params![project_id, draft_id, decision_index],
+        |row| row.get(0)
+    ).optional().map_err(app_error)?;
+    Ok(exists.is_some())
+}
+
+fn source_memory_drafts(files: &Value) -> Vec<Value> {
+    let empty = Vec::new();
+    let array = files.as_array().unwrap_or(&empty);
+    let mut drafts = Vec::new();
+    for file in array.iter().filter(|file| file["path"].as_str().unwrap_or("").to_lowercase().ends_with(".md")).take(12) {
+        let path = file["path"].as_str().unwrap_or("");
+        let excerpt = file["excerpt"].as_str().unwrap_or("");
+        if excerpt.trim().is_empty() { continue; }
+        let title = excerpt.lines().find(|line| line.trim_start().starts_with("# ")).map(|line| line.trim_start_matches('#').trim().to_string()).unwrap_or_else(|| Path::new(path).file_name().map(|value| value.to_string_lossy().to_string()).unwrap_or_else(|| path.to_string()));
+        let headings = excerpt.lines().filter(|line| line.trim_start().starts_with('#')).take(6).map(|line| line.trim_start_matches('#').trim()).collect::<Vec<_>>().join(" / ");
+        let prose = excerpt.lines().map(str::trim).filter(|line| !line.is_empty() && !line.starts_with('#')).take(6).collect::<Vec<_>>().join(" ");
+        let summary = format!("Summary of {path}. {} {}", if headings.is_empty() { String::new() } else { format!("Headings: {headings}.") }, prose.chars().take(520).collect::<String>());
+        drafts.push(json!({"source_kind":"markdown","title":title,"summary":summary,"source_paths":[path]}));
+    }
+    let json_files = array.iter()
+        .filter(|file| file["path"].as_str().unwrap_or("").to_lowercase().ends_with(".json"))
+        .filter_map(|file| {
+            let path = file["path"].as_str().unwrap_or("").to_string();
+            let keys = json_keys(file["excerpt"].as_str().unwrap_or(""));
+            if keys.is_empty() { None } else { Some((path, keys)) }
+        })
+        .collect::<Vec<_>>();
+    let mut used = HashSet::new();
+    for (index, (path, keys)) in json_files.iter().enumerate() {
+        if used.contains(&index) { continue; }
+        let mut group = vec![path.clone()];
+        used.insert(index);
+        for (other_index, (other_path, other_keys)) in json_files.iter().enumerate().skip(index + 1) {
+            if !used.contains(&other_index) && key_similarity(keys, other_keys) >= 0.72 {
+                group.push(other_path.clone());
+                used.insert(other_index);
+            }
+        }
+        if group.len() > 1 {
+            drafts.push(json!({
+                "source_kind":"json-group",
+                "title": format!("Similar JSON group ({} files)", group.len()),
+                "summary": format!("{} JSON files appear to share a similar structure. Shared keys include {}. Representative files: {}.", group.len(), keys.iter().take(10).cloned().collect::<Vec<_>>().join(", "), group.iter().take(5).cloned().collect::<Vec<_>>().join(", ")),
+                "source_paths": group
+            }));
+        }
+    }
+    drafts
+}
+
+fn json_keys(text: &str) -> Vec<String> {
+    let value: Value = match serde_json::from_str(text) {
+        Ok(value) => value,
+        Err(_) => return Vec::new(),
+    };
+    let mut keys = Vec::new();
+    collect_json_keys(&value, "", 0, &mut keys);
+    keys.sort();
+    keys.dedup();
+    keys
+}
+
+fn collect_json_keys(value: &Value, prefix: &str, depth: usize, keys: &mut Vec<String>) {
+    if depth > 2 { return; }
+    match value {
+        Value::Object(map) => {
+            for (key, child) in map {
+                let full = if prefix.is_empty() { key.clone() } else { format!("{prefix}.{key}") };
+                keys.push(full.to_lowercase());
+                collect_json_keys(child, &full, depth + 1, keys);
+            }
+        }
+        Value::Array(items) => {
+            for item in items.iter().take(3) {
+                collect_json_keys(item, prefix, depth + 1, keys);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn key_similarity(a: &[String], b: &[String]) -> f64 {
+    let left = a.iter().collect::<HashSet<_>>();
+    let right = b.iter().collect::<HashSet<_>>();
+    let intersection = left.intersection(&right).count() as f64;
+    let union = left.union(&right).count().max(1) as f64;
+    intersection / union
+}
+
 #[tauri::command]
 fn track_candidate(state: tauri::State<'_, AppState>, input: Value) -> Result<Value, String> {
     let candidate = input.get("candidate").unwrap_or(&input);
@@ -684,6 +1156,7 @@ fn track_candidate(state: tauri::State<'_, AppState>, input: Value) -> Result<Va
     let ts = now();
     db.execute("INSERT INTO folder_snapshots (id,project_id,folder_path,source,file_count,tracked_extensions,summary,files,timestamp) VALUES (?,?,?,?,?,?,?,?,?)",
         params![snapshot_id, project_id, candidate["path"].as_str().unwrap_or(""), candidate["source"].as_str().unwrap_or("local-path"), candidate["files"].as_array().map(|a| a.len()).unwrap_or(0) as i64, "[]", candidate["readme_preview"].as_str().unwrap_or(""), json_text(candidate["files"].clone()), ts]).map_err(app_error)?;
+    insert_source_memory_for_snapshot(&db, project_id, &snapshot_id, &candidate["files"])?;
     for check in candidate["detected_checks"].as_array().unwrap_or(&Vec::new()) {
         db.execute("INSERT INTO project_checks (id,project_id,command,check_type,source,confidence,last_seen) VALUES (?,?,?,?,?,?,?)",
             params![id(), project_id, check["command"].as_str().unwrap_or("check"), check["check_type"].as_str().unwrap_or("unknown"), check["source"].as_str().unwrap_or("scan"), check["confidence"].as_f64().unwrap_or(0.7), ts]).map_err(app_error)?;
@@ -712,8 +1185,10 @@ fn add_folder_snapshot(state: tauri::State<'_, AppState>, project_id: String, in
     if let Some(path) = input["folderPath"].as_str() {
         let result = scan_path(Path::new(path))?;
         let candidate = result["candidates"].as_array().and_then(|items| items.first()).cloned().ok_or_else(|| "No project candidate found in folder.".to_string())?;
+        let snapshot_id = id();
         db.execute("INSERT INTO folder_snapshots (id,project_id,folder_path,source,file_count,tracked_extensions,summary,files,timestamp) VALUES (?,?,?,?,?,?,?,?,?)",
-            params![id(), project_id, path, "local-path", candidate["files"].as_array().map(|a| a.len()).unwrap_or(0) as i64, "[]", candidate["readme_preview"].as_str().unwrap_or(""), json_text(candidate["files"].clone()), now()]).map_err(app_error)?;
+            params![snapshot_id, project_id, path, "local-path", candidate["files"].as_array().map(|a| a.len()).unwrap_or(0) as i64, "[]", candidate["readme_preview"].as_str().unwrap_or(""), json_text(candidate["files"].clone()), now()]).map_err(app_error)?;
+        insert_source_memory_for_snapshot(&db, &project_id, &snapshot_id, &candidate["files"])?;
         create_event_and_draft(&db, &project_id, "folder-snapshot", candidate["readme_preview"].as_str().unwrap_or("Folder snapshot imported."), "local-folder")?;
     }
     overview_value(&db, &project_id).map_err(app_error)
@@ -722,22 +1197,122 @@ fn add_folder_snapshot(state: tauri::State<'_, AppState>, project_id: String, in
 #[tauri::command]
 fn generate_health_report(state: tauri::State<'_, AppState>, project_id: String) -> Result<Value, String> {
     let db = state.db.lock().map_err(app_error)?;
+    let overview = overview_value(&db, &project_id).map_err(app_error)?;
     let branches = count_where(&db, "branch_records", &project_id, "status NOT IN ('merged','abandoned')")?;
     let blocked = count_where(&db, "task_records", &project_id, "status='blocked'")?;
     let drift = count_all(&db, "drift_warnings", &project_id)?;
+    let contradictions = overview["driftWarnings"].as_array().unwrap_or(&Vec::new()).iter().filter(|warning| {
+        let text = format!("{} {}", warning["drift_type"].as_str().unwrap_or(""), warning["description"].as_str().unwrap_or(""));
+        Regex::new("(?i)(conflict|contradict|diverge)").unwrap().is_match(&text)
+    }).count() as i64;
     let checks = count_all(&db, "project_checks", &project_id)?;
-    let continuity = (82_i64 - branches * 4 - blocked * 6 - drift * 5).clamp(20, 98);
-    let drift_score = (drift * 18 + blocked * 8).clamp(0, 100);
+    let decisions = overview["decisions"].as_array().map(|items| items.len()).unwrap_or(0) as i64;
+    let events = overview["events"].as_array().map(|items| items.len()).unwrap_or(0) as i64;
+    let snapshots = overview["folderSnapshots"].as_array().map(|items| items.len()).unwrap_or(0) as i64;
+    let signals = overview["signals"].as_array().map(|items| items.len()).unwrap_or(0) as i64;
+    let has_validation_check = overview["checks"].as_array().unwrap_or(&Vec::new()).iter().any(|check| {
+        matches!(check["check_type"].as_str().unwrap_or(""), "test" | "validation" | "build" | "typecheck")
+    });
+    let stability_risks = overview["signals"].as_array().unwrap_or(&Vec::new()).iter().filter(|signal| signal["signal_type"].as_str().unwrap_or("") == "stability-risk").count() as i64;
+    let missing_checks = if has_validation_check { 0 } else { 1 };
+    let continuity = (68_i64
+        + (decisions * 3).min(12)
+        + (events * 2).min(10)
+        + (snapshots * 4).min(8)
+        + if has_validation_check { 8 } else { 0 }
+        + (signals - stability_risks).clamp(0, 4)
+        - branches * 4
+        - blocked * 7
+        - drift * 5
+        - missing_checks * 10
+        - stability_risks * 4).clamp(20, 98);
+    let drift_score = (15_i64 + branches * 8 + blocked * 10 + drift * 14 + missing_checks * 12 + stability_risks * 7 - if has_validation_check { 5 } else { 0 }).clamp(0, 100);
     let recommendations = if checks == 0 { json!(["Add or document validation commands before relying on this project state."]) } else { json!(["Run the detected validation checks before major changes.", "Review unresolved branches and stale assumptions."]) };
-    db.execute("INSERT INTO project_health_reports (id,project_id,continuity_score,drift_score,unresolved_branch_count,stale_assumption_count,blocked_task_count,contradiction_count,summary,recommendations,timestamp) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-        params![id(), project_id, continuity, drift_score, branches, 0, blocked, drift, format!("Continuity is {continuity}/100 with {branches} unresolved branch(es), {blocked} blocked task(s), and {drift} drift warning(s)."), json_text(recommendations), now()]).map_err(app_error)?;
+    db.execute("INSERT INTO project_health_reports (id,project_id,continuity_score,drift_score,unresolved_branch_count,stale_assumption_count,blocked_task_count,contradiction_count,summary,recommendations,timestamp,health_model_version) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+        params![id(), project_id, continuity, drift_score, branches, missing_checks, blocked, contradictions, format!("Continuity is {continuity}/100 with {branches} unresolved branch(es), {blocked} blocked task(s), {drift} drift warning(s), {contradictions} contradiction warning(s), and {checks} detected check(s)."), json_text(recommendations), now(), CURRENT_HEALTH_MODEL_VERSION]).map_err(app_error)?;
     db.execute("UPDATE projects SET health_score=?, updated_at=? WHERE id=?", params![continuity, now(), project_id]).map_err(app_error)?;
     overview_value(&db, &project_id).map_err(app_error)
+}
+
+#[tauri::command]
+fn get_health_report(state: tauri::State<'_, AppState>, project_id: String) -> Result<Value, String> {
+    let db = state.db.lock().map_err(app_error)?;
+    get_project_value(&db, &project_id).map_err(app_error)?.ok_or_else(|| "Project not found.".to_string())?;
+    Ok(latest_health(&db, &project_id).map_err(app_error)?.unwrap_or(Value::Null))
+}
+
+#[tauri::command]
+fn get_validation_summary(state: tauri::State<'_, AppState>, project_id: String) -> Result<Value, String> {
+    let db = state.db.lock().map_err(app_error)?;
+    get_project_value(&db, &project_id).map_err(app_error)?.ok_or_else(|| "Project not found.".to_string())?;
+    validation_summary_value(&db, &project_id).map_err(app_error)
+}
+
+#[tauri::command]
+fn refresh_validation_summary(state: tauri::State<'_, AppState>, project_id: String, input: Value) -> Result<Value, String> {
+    let db = state.db.lock().map_err(app_error)?;
+    get_project_value(&db, &project_id).map_err(app_error)?.ok_or_else(|| "Project not found.".to_string())?;
+    refresh_validation_summary_db(
+        &db,
+        &project_id,
+        input["status"].as_str(),
+        input["failure"].as_str(),
+        input["source"].as_str(),
+    ).map_err(app_error)
 }
 
 fn count_all(db: &Connection, table: &str, project_id: &str) -> Result<i64, String> {
     let active_filter = if is_archive_table(table) { " AND archived_at IS NULL" } else { "" };
     db.query_row(&format!("SELECT COUNT(*) FROM {table} WHERE project_id=?{active_filter}"), [project_id], |row| row.get(0)).map_err(app_error)
+}
+
+fn dedupe_checks(checks: Vec<Value>) -> Vec<Value> {
+    let mut seen = HashSet::new();
+    let mut output = Vec::new();
+    for mut check in checks {
+        let command = check["command"].as_str().unwrap_or("").to_string();
+        let kind = check["check_type"].as_str().unwrap_or("").to_string();
+        let key = format!("{command}|{kind}");
+        if seen.insert(key) {
+            if command == "system_sweep or validation command referenced in docs" {
+                check["source"] = json!("project docs");
+            }
+            output.push(check);
+        }
+    }
+    output
+}
+
+fn filter_low_value_checks(checks: Vec<Value>) -> Vec<Value> {
+    let has_root_concrete = checks.iter().any(|check| {
+        let source = check["source"].as_str().unwrap_or("");
+        let command = check["command"].as_str().unwrap_or("");
+        !source.replace('\\', "/").contains('/') && !is_generic_validation_reference(command)
+    });
+    let has_concrete_validation = checks.iter().any(|check| {
+        check["check_type"].as_str().unwrap_or("") == "validation" && !is_generic_validation_reference(check["command"].as_str().unwrap_or(""))
+    });
+    checks.into_iter().filter(|check| {
+        let source = check["source"].as_str().unwrap_or("");
+        let command = check["command"].as_str().unwrap_or("");
+        if has_root_concrete && is_fixture_or_generated_path(source) {
+            return false;
+        }
+        if is_generic_validation_reference(command) && (has_root_concrete || has_concrete_validation || is_fixture_or_generated_path(source)) {
+            return false;
+        }
+        true
+    }).collect()
+}
+
+fn is_generic_validation_reference(command: &str) -> bool {
+    Regex::new(r"(?i)^(system_sweep|validate|health check|system_sweep or validation command referenced in docs)$").unwrap().is_match(command)
+}
+
+fn is_fixture_or_generated_path(source: &str) -> bool {
+    Regex::new(r"(?i)(^|/)(fixtures?|demo|demos|logs?|backup|backups|exports?|\.pytest_cache|coverage|dist|build)(/|$)")
+        .unwrap()
+        .is_match(&source.replace('\\', "/"))
 }
 
 fn count_where(db: &Connection, table: &str, project_id: &str, condition: &str) -> Result<i64, String> {
@@ -768,11 +1343,23 @@ fn export_project(state: tauri::State<'_, AppState>, project_id: String, format:
             .join("\n");
         return Ok(json!({
             "format": "markdown",
-            "content": format!("# {}\n\n{}\n\n## Current State\n{}\n\n## Archived Memory\n{}\n", project["name"].as_str().unwrap_or("Project"), project["description"].as_str().unwrap_or(""), project["current_state_summary"].as_str().unwrap_or(""), if archived.is_empty() { "No archived memory.".to_string() } else { archived })
+            "content": format!(
+                "# {}\n\n{}\n\n## How To Read This Report\n- Continuity score means how easy this project should be to understand and resume from accepted memory.\n- Drift score means how much direction change, unresolved work, or stale context may need review. Lower is better.\n- Validation commands are recommended only. Continuity Layer does not run them automatically.\n\n## Current State\n{}\n\n## Archived Memory\n{}\n",
+                project["name"].as_str().unwrap_or("Project"),
+                project["description"].as_str().unwrap_or(""),
+                project["current_state_summary"].as_str().unwrap_or(""),
+                if archived.is_empty() { "No archived memory.".to_string() } else { archived }
+            )
         }));
     }
     let mut overview_with_memory = overview;
     overview_with_memory["memory"] = project_memory_value(&db, &project_id).map_err(app_error)?;
+    overview_with_memory["how_to_read_report"] = json!({
+        "continuity": "Continuity score means how easy the project should be to understand and resume from accepted memory.",
+        "drift": "Drift score means how much direction change, unresolved work, or stale context may need review. Lower is better.",
+        "validation": overview_with_memory["validationSummary"]["validation_interpretation"].as_str().unwrap_or("No validation summary yet."),
+        "health": overview_with_memory["latestHealthReport"]["health_interpretation"].as_str().unwrap_or("No health report has been generated yet.")
+    });
     Ok(overview_with_memory)
 }
 
@@ -781,6 +1368,8 @@ fn get_context_packet(state: tauri::State<'_, AppState>, project_id: String, bud
     let db = state.db.lock().map_err(app_error)?;
     let overview = overview_value(&db, &project_id).map_err(app_error)?;
     let limit = match budget.as_str() { "large" => 12, "medium" => 7, _ => 4 };
+    let health = overview["latestHealthReport"].clone();
+    let validation = overview["validationSummary"].clone();
     Ok(json!({
         "project_id": project_id,
         "project_name": overview["project"]["name"],
@@ -794,8 +1383,11 @@ fn get_context_packet(state: tauri::State<'_, AppState>, project_id: String, bud
         "active_tasks": overview["tasks"].as_array().unwrap_or(&Vec::new()).iter().take(limit).cloned().collect::<Vec<_>>(),
         "detected_checks": overview["checks"].as_array().unwrap_or(&Vec::new()).iter().take(limit).cloned().collect::<Vec<_>>(),
         "drift_and_stability_risks": overview["driftWarnings"].as_array().unwrap_or(&Vec::new()).iter().take(limit).cloned().collect::<Vec<_>>(),
+        "health_interpretation": health["health_interpretation"].as_str().unwrap_or("No health report has been generated yet. Generate one after adding project context."),
+        "drift_interpretation": health["drift_interpretation"].as_str().unwrap_or("No drift score yet. Generate a health report after adding project context."),
+        "validation_interpretation": validation["validation_interpretation"].as_str().unwrap_or("No validation summary yet. Add or scan project checks so Continuity Layer can recommend what to verify."),
         "recommended_next_review": "Review latest drift warnings, then run detected checks before major work.",
-        "provenance": {"event_count": overview["events"].as_array().map(|a| a.len()).unwrap_or(0), "decision_count": overview["decisions"].as_array().map(|a| a.len()).unwrap_or(0), "folder_snapshot_count": overview["folderSnapshots"].as_array().map(|a| a.len()).unwrap_or(0), "archived_memory_count": overview["archived_memory_count"]},
+        "provenance": {"event_count": overview["events"].as_array().map(|a| a.len()).unwrap_or(0), "decision_count": overview["decisions"].as_array().map(|a| a.len()).unwrap_or(0), "folder_snapshot_count": overview["folderSnapshots"].as_array().map(|a| a.len()).unwrap_or(0), "source_memory_count": overview["sourceMemory"].as_array().map(|a| a.len()).unwrap_or(0), "archived_memory_count": overview["archived_memory_count"]},
         "approximate_tokens": limit * 180
     }))
 }
@@ -836,6 +1428,121 @@ fn restore_memory(state: tauri::State<'_, AppState>, project_id: String, record_
     project_memory_value(&db, &project_id).map_err(app_error)
 }
 
+#[tauri::command]
+fn accept_source_memory(state: tauri::State<'_, AppState>, project_id: String, record_id: String) -> Result<Value, String> {
+    let db = state.db.lock().map_err(app_error)?;
+    let ts = now();
+    let changed = db.execute(
+        "UPDATE source_memory_records SET status='active', updated_at=? WHERE project_id=? AND id=? AND archived_at IS NULL",
+        params![ts, project_id, record_id],
+    ).map_err(app_error)?;
+    if changed == 0 {
+        return Err("Source memory record not found.".to_string());
+    }
+    project_memory_value(&db, &project_id).map_err(app_error)
+}
+
+#[tauri::command]
+fn dismiss_extraction_draft(state: tauri::State<'_, AppState>, project_id: String, draft_id: String, input: Value) -> Result<Value, String> {
+    let db = state.db.lock().map_err(app_error)?;
+    let ts = now();
+    let reason = input["reason"].as_str().unwrap_or("Dismissed from Memory tab.");
+    let changed = db.execute(
+        "UPDATE extraction_drafts SET dismissed_at=?, dismissed_reason=? WHERE project_id=? AND id=? AND accepted_at IS NULL AND dismissed_at IS NULL",
+        params![ts, reason, project_id, draft_id],
+    ).map_err(app_error)?;
+    if changed == 0 {
+        return Err("Pending extraction draft not found.".to_string());
+    }
+    db.execute("UPDATE extraction_runs SET status='dismissed' WHERE id=(SELECT run_id FROM extraction_drafts WHERE id=?)", params![draft_id]).map_err(app_error)?;
+    project_memory_value(&db, &project_id).map_err(app_error)
+}
+
+#[tauri::command]
+fn memory_repair_preview(state: tauri::State<'_, AppState>, project_id: String) -> Result<Value, String> {
+    let db = state.db.lock().map_err(app_error)?;
+    get_project_value(&db, &project_id).map_err(app_error)?.ok_or_else(|| "Project not found.".to_string())?;
+    memory_repair_preview_value(&db, &project_id).map_err(app_error)
+}
+
+#[tauri::command]
+fn memory_repair_apply(state: tauri::State<'_, AppState>, project_id: String) -> Result<Value, String> {
+    let db = state.db.lock().map_err(app_error)?;
+    get_project_value(&db, &project_id).map_err(app_error)?.ok_or_else(|| "Project not found.".to_string())?;
+    let preview = memory_repair_preview_value(&db, &project_id).map_err(app_error)?;
+    let ts = now();
+    for action in preview["actions"].as_array().unwrap_or(&Vec::new()) {
+        let record_id = action["record_id"].as_str().unwrap_or("");
+        match action["action_type"].as_str().unwrap_or("") {
+            "archive-event" => { db.execute("UPDATE project_events SET archived_at=?, archived_reason=? WHERE project_id=? AND id=? AND archived_at IS NULL", params![ts, "Archived by Continuity QA repair.", project_id, record_id]).map_err(app_error)?; }
+            "dismiss-draft" => {
+                db.execute("UPDATE extraction_drafts SET dismissed_at=?, dismissed_reason=? WHERE project_id=? AND id=? AND accepted_at IS NULL AND dismissed_at IS NULL", params![ts, "Dismissed by Continuity QA repair.", project_id, record_id]).map_err(app_error)?;
+                db.execute("UPDATE extraction_runs SET status='dismissed' WHERE id=(SELECT run_id FROM extraction_drafts WHERE id=?)", params![record_id]).map_err(app_error)?;
+            }
+            "archive-source" => { db.execute("UPDATE source_memory_records SET archived_at=?, archived_reason=?, updated_at=? WHERE project_id=? AND id=? AND archived_at IS NULL", params![ts, "Archived by Continuity QA repair.", ts, project_id, record_id]).map_err(app_error)?; }
+            "archive-check" => { db.execute("UPDATE project_checks SET archived_at=?, archived_reason=? WHERE project_id=? AND id=? AND archived_at IS NULL", params![ts, "Archived by Continuity QA repair.", project_id, record_id]).map_err(app_error)?; }
+            "archive-branch" => { db.execute("UPDATE branch_records SET archived_at=?, archived_reason=? WHERE project_id=? AND id=? AND archived_at IS NULL", params![ts, "Archived by Continuity QA repair.", project_id, record_id]).map_err(app_error)?; }
+            "archive-task" => { db.execute("UPDATE task_records SET archived_at=?, archived_reason=? WHERE project_id=? AND id=? AND archived_at IS NULL", params![ts, "Archived by Continuity QA repair.", project_id, record_id]).map_err(app_error)?; }
+            "archive-drift" => { db.execute("UPDATE drift_warnings SET archived_at=?, archived_reason=? WHERE project_id=? AND id=? AND archived_at IS NULL", params![ts, "Archived by Continuity QA repair.", project_id, record_id]).map_err(app_error)?; }
+            "rebuild-summary" => {
+                if let Some(summary) = action["preview_value"].as_str() {
+                    db.execute("UPDATE projects SET description=?, current_state_summary=?, updated_at=? WHERE id=?", params![summary, summary, ts, project_id]).map_err(app_error)?;
+                }
+            }
+            "refresh-validation" => { refresh_validation_summary_db(&db, &project_id, None, None, None).map_err(app_error)?; }
+            _ => {}
+        };
+    }
+    Ok(json!({"project_id": project_id, "applied_at": ts, "applied_actions": preview["actions"], "memory": project_memory_value(&db, &project_id).map_err(app_error)?}))
+}
+
+fn memory_repair_preview_value(db: &Connection, project_id: &str) -> rusqlite::Result<Value> {
+    let overview = overview_value(db, project_id)?;
+    let mut actions = Vec::new();
+    for event in overview["events"].as_array().unwrap_or(&Vec::new()) {
+        let summary = event["summary"].as_str().unwrap_or("");
+        if summary.contains("Folder snapshot from ") && summary.len() > 2400 {
+            actions.push(json!({"id": format!("archive-event:{}", event["id"].as_str().unwrap_or("")), "action_type":"archive-event", "title":"Archive oversized scan event", "description":"This scan event can flood active timeline memory. The folder snapshot remains preserved.", "record_type":"event", "record_id":event["id"], "severity":"warning"}));
+        }
+    }
+    for draft in overview["pendingDrafts"].as_array().unwrap_or(&Vec::new()) {
+        let payload_text = serde_json::to_string(&draft["payload"]).unwrap_or_default();
+        if payload_text.len() > 3500 || draft["payload"]["projectSummary"].as_str().unwrap_or("").contains("Folder snapshot from ") {
+            actions.push(json!({"id": format!("dismiss-draft:{}", draft["id"].as_str().unwrap_or("")), "action_type":"dismiss-draft", "title":"Dismiss noisy extraction draft", "description":"This draft appears to be derived from a large scan payload.", "record_type":"draft", "record_id":draft["id"], "severity":"warning"}));
+        }
+    }
+    for check in overview["checks"].as_array().unwrap_or(&Vec::new()) {
+        let source = check["source"].as_str().unwrap_or("");
+        let command = check["command"].as_str().unwrap_or("");
+        if source.starts_with("fixtures/") || is_fixture_or_generated_path(source) || is_generic_validation_reference(command) {
+            actions.push(json!({"id": format!("archive-check:{}", check["id"].as_str().unwrap_or("")), "action_type":"archive-check", "title":"Archive fixture-derived detected check", "description":"Nested fixture checks should not dominate root project verification guidance.", "record_type":"check", "record_id":check["id"], "severity":"warning"}));
+        }
+    }
+    for branch in overview["branches"].as_array().unwrap_or(&Vec::new()) {
+        let text = format!("{} {} {}", branch["branch_name"].as_str().unwrap_or(""), branch["description"].as_str().unwrap_or(""), branch["current_summary"].as_str().unwrap_or(""));
+        if is_readme_product_noise(&text) {
+            actions.push(json!({"id": format!("archive-branch:{}", branch["id"].as_str().unwrap_or("")), "action_type":"archive-branch", "title":"Archive README-derived fake branch", "description":"This branch looks like product framing from a README, not a real unresolved path.", "record_type":"branch", "record_id":branch["id"], "severity":"warning"}));
+        }
+    }
+    for task in overview["tasks"].as_array().unwrap_or(&Vec::new()) {
+        let text = format!("{} {}", task["task"].as_str().unwrap_or(""), task["rationale"].as_str().unwrap_or(""));
+        if is_readme_product_noise(&text) {
+            actions.push(json!({"id": format!("archive-task:{}", task["id"].as_str().unwrap_or("")), "action_type":"archive-task", "title":"Archive README-derived fake task", "description":"This task looks like descriptive product copy rather than an execution item.", "record_type":"task", "record_id":task["id"], "severity":"warning"}));
+        }
+    }
+    for warning in overview["driftWarnings"].as_array().unwrap_or(&Vec::new()) {
+        let evidence = serde_json::to_string(&warning["evidence"]).unwrap_or_default();
+        let text = format!("{} {} {}", warning["drift_type"].as_str().unwrap_or(""), warning["description"].as_str().unwrap_or(""), evidence);
+        if warning["drift_type"].as_str().unwrap_or("") == "direction-change" && is_readme_product_noise(&text) {
+            actions.push(json!({"id": format!("archive-drift:{}", warning["id"].as_str().unwrap_or("")), "action_type":"archive-drift", "title":"Archive first-import README drift warning", "description":"This direction-change warning appears to come from first-import product copy rather than a real pivot.", "record_type":"drift", "record_id":warning["id"], "severity":"warning"}));
+        }
+    }
+    if overview["checks"].as_array().map(|items| !items.is_empty()).unwrap_or(false) && overview["validationSummary"].is_null() {
+        actions.push(json!({"id":"refresh-validation:summary", "action_type":"refresh-validation", "title":"Build consolidated validation summary", "description":"Detected checks are available but no project-level validation summary exists yet.", "record_type":"validation", "severity":"info"}));
+    }
+    Ok(json!({"project_id": project_id, "generated_at": now(), "summary": if actions.is_empty() {"No obvious memory flood or stale-source repair actions were found."} else {"Memory repair actions are available for review."}, "actions": actions}))
+}
+
 fn project_memory_value(db: &Connection, project_id: &str) -> rusqlite::Result<Value> {
     let mut active = Vec::new();
     let mut archived = Vec::new();
@@ -850,21 +1557,42 @@ fn project_memory_value(db: &Connection, project_id: &str) -> rusqlite::Result<V
         ("check", "project_checks"),
         ("signal", "project_signals"),
         ("workflow", "workflow_runs"),
+        ("source", "source_memory_records"),
+        ("validation", "project_validation_summaries"),
     ] {
         for row in query_json_table_all(db, table, project_id)? {
             let item = memory_item(record_type, &row);
             if item["status"] == "archived" {
                 archived.push(item);
+            } else if record_type == "source" && row["status"].as_str().unwrap_or("") == "pending" {
+                let mut pending_item = item;
+                pending_item["status"] = json!("pending");
+                active.push(pending_item);
             } else {
                 active.push(item);
             }
         }
     }
-    let pending = query_values(db, "SELECT id,run_id,project_id,event_id,payload,accepted_at,created_at FROM extraction_drafts WHERE project_id=? AND accepted_at IS NULL ORDER BY created_at DESC", project_id, draft_row)?
+    let dismissed = query_values(db, "SELECT id,run_id,project_id,event_id,payload,accepted_at,created_at,dismissed_at,dismissed_reason FROM extraction_drafts WHERE project_id=? AND accepted_at IS NULL AND dismissed_at IS NOT NULL ORDER BY created_at DESC", project_id, draft_row)?
         .into_iter()
         .map(|draft| json!({
             "id": draft["id"],
-            "type": "event",
+            "type": "draft",
+            "title": "Dismissed extraction draft",
+            "body": draft["payload"]["projectSummary"].as_str().unwrap_or("Dismissed extracted decisions, branches, tasks, and drift warnings."),
+            "source": format!("event:{}", draft["event_id"].as_str().unwrap_or("")),
+            "timestamp": draft["dismissed_at"],
+            "status": "dismissed",
+            "archived_at": draft["dismissed_at"],
+            "archived_reason": draft["dismissed_reason"],
+            "provenance": draft["run_id"]
+        }))
+        .collect::<Vec<_>>();
+    let mut pending = query_values(db, "SELECT id,run_id,project_id,event_id,payload,accepted_at,created_at,dismissed_at,dismissed_reason FROM extraction_drafts WHERE project_id=? AND accepted_at IS NULL AND dismissed_at IS NULL ORDER BY created_at DESC", project_id, draft_row)?
+        .into_iter()
+        .map(|draft| json!({
+            "id": draft["id"],
+            "type": "draft",
             "title": "Pending extraction draft",
             "body": draft["payload"]["projectSummary"].as_str().unwrap_or("Review extracted decisions, branches, tasks, and drift warnings."),
             "source": format!("event:{}", draft["event_id"].as_str().unwrap_or("")),
@@ -872,6 +1600,26 @@ fn project_memory_value(db: &Connection, project_id: &str) -> rusqlite::Result<V
             "status": "pending",
             "provenance": draft["run_id"]
         }))
+        .collect::<Vec<_>>();
+    let mut active_only = Vec::new();
+    for item in active {
+        if item["status"].as_str().unwrap_or("") == "pending" {
+            pending.push(item);
+        } else {
+            active_only.push(item);
+        }
+    }
+    archived.extend(dismissed);
+    let operational = active_only.iter()
+        .filter(|item| matches!(item["type"].as_str().unwrap_or(""), "snapshot" | "check" | "signal"))
+        .cloned()
+        .collect::<Vec<_>>();
+    let source_group = active_only.iter()
+        .filter(|item| item["type"].as_str().unwrap_or("") == "source")
+        .cloned()
+        .collect::<Vec<_>>();
+    let mut active = active_only.into_iter()
+        .filter(|item| !matches!(item["type"].as_str().unwrap_or(""), "snapshot" | "check" | "signal"))
         .collect::<Vec<_>>();
     let source_count = active.iter().chain(archived.iter()).filter_map(|item| item["source"].as_str()).collect::<HashSet<_>>().len();
     active.sort_by(|a, b| b["timestamp"].as_str().unwrap_or("").cmp(a["timestamp"].as_str().unwrap_or("")));
@@ -885,7 +1633,8 @@ fn project_memory_value(db: &Connection, project_id: &str) -> rusqlite::Result<V
         "active": active,
         "pending": pending,
         "archived": archived,
-        "counts": {"active": active_count, "pending": pending_count, "archived": archived_count, "sources": source_count}
+        "counts": {"active": active_count, "pending": pending_count, "archived": archived_count, "sources": source_count},
+        "groups": {"core": active, "source": source_group, "operational": operational, "pending": pending, "archived": archived}
     }))
 }
 
@@ -910,6 +1659,8 @@ fn memory_item(record_type: &str, row: &Value) -> Value {
             let output = row["output"].as_str().and_then(|text| serde_json::from_str::<Value>(text).ok()).unwrap_or(json!({}));
             (value_string(row, "module_id"), output["summary"].as_str().unwrap_or("Workflow run").to_string(), value_string(row, "status"), value_string(row, "updated_at"), String::new())
         }
+        "source" => (value_string(row, "title"), value_string(row, "summary"), format!("{} · {}", value_string(row, "source_kind"), row["source_paths"].as_array().map(|items| items.iter().take(3).filter_map(Value::as_str).collect::<Vec<_>>().join(", ")).unwrap_or_default()), value_string(row, "updated_at"), value_string(row, "provenance_snapshot_id")),
+        "validation" => (format!("Validation {}", value_string(row, "status")), validation_explanation(row), value_string(row, "source"), value_string(row, "updated_at"), String::new()),
         _ => ("Memory".to_string(), String::new(), String::new(), String::new(), String::new()),
     };
     json!({
@@ -959,7 +1710,7 @@ fn run_workflow(state: tauri::State<'_, AppState>, project_id: String, module_id
     if module_id == "systems-auditor" && combined.trim().is_empty() {
         return Err("Systems Auditor needs a validation report, typed context, detected checks, health report, or tracked folder snapshot.".to_string());
     }
-    let output = workflow_output(&module_id, combined.trim(), &input);
+    let output = enrich_workflow_output(workflow_output(&module_id, combined.trim(), &input));
     let run_id = id();
     let ts = now();
     db.execute("INSERT INTO workflow_runs (id,project_id,module_id,status,input_summary,output,review_required,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?)",
@@ -1119,8 +1870,32 @@ fn workflow_output(module_id: &str, text: &str, input: &Value) -> Value {
         "doc-writer" => json!({"summary":"Documentation review created suggested docs guidance pending review.","findings":[{"title":"Potential documentation drift","severity":2,"category":"docs","description":"The supplied change context may need README or docs updates.","evidence":[text.chars().take(160).collect::<String>()],"recommendation":"Review README/docs for changed commands, behavior, or setup notes."}],"draft_comments":["Proposed docs should explain the user-visible change and any new validation steps."],"proposed_patches":[],"implementation_notes":["Suggested only until reviewed.","After acceptance, humans or AI agents may use this output as approved implementation guidance.","Continuity Layer does not silently mutate project files."],"continuity_updates":{"event_summary":"Doc Writer checked for documentation drift.","branch_suggestions":["Review documentation drift from recent change"],"drift_warnings":[{"drift_type":"documentation-drift","description":"Code or behavior may have changed without matching docs.","severity":2,"evidence":[text.chars().take(160).collect::<String>()],"suggested_review":"Update docs or explicitly mark no docs needed."}]}}),
         "refactor-tracker" => json!({"summary":"Refactor tracker produced suggested maintenance guidance pending review.","findings":[{"title":"Review TODO/FIXME and large files","severity":2,"category":"refactor","description":"Desktop parity uses tracked snapshots for deeper refactor scoring; this first pass records the review branch.","evidence":["Tracked project snapshot context"],"recommendation":"Prioritize TODO/FIXME clusters and files with broad responsibility."}],"draft_comments":[],"proposed_patches":[],"implementation_notes":["Suggested only until reviewed.","After acceptance, humans or AI agents may use this output as approved implementation guidance.","Continuity Layer does not silently mutate project files."],"continuity_updates":{"event_summary":"Refactor Tracker reviewed maintainability signals.","branch_suggestions":["Prioritize maintainability review"],"drift_warnings":[]}}),
         "systems-auditor" => systems_auditor_output(text, input),
+        "continuity-qa" => json!({"summary":"Continuity QA completed as memory-quality guidance pending review.","executive_verdict":"Desktop Continuity QA checked tracked memory evidence and prepared repair guidance.","findings":[{"title":"Review memory repair preview","severity":2,"category":"maintainability","description":"Use the repair preview to check noisy drafts, oversized scan events, fixture-derived checks, duplicate source summaries, and stale project summaries.","evidence":["Desktop workflow reviewed tracked project context."],"recommendation":"Open the Memory tab repair preview and apply only reviewed SQLite memory repairs."}],"draft_comments":["Review memory repair preview before applying cleanup."],"proposed_patches":[],"implementation_notes":["Suggested only until reviewed.","Repairs affect Continuity Layer memory only.","Continuity Layer does not silently mutate project files."],"continuity_updates":{"event_summary":"Continuity QA recorded a memory stability review.","branch_suggestions":["Review memory repair preview"],"drift_warnings":[]}}),
         _ => json!({"summary":"PR review created suggested fix guidance pending review.","findings":[{"title":"Review patch validation","severity":2,"category":"missing-tests","description":"The patch should be backed by tests or a clear manual verification path.","evidence":[text.chars().take(160).collect::<String>()],"recommendation":"Run or document the smallest validation command that covers this change."}],"draft_comments":["Check for regressions, missing tests, security-sensitive changes, and style consistency."],"proposed_patches":[],"implementation_notes":["Suggested only until reviewed.","After acceptance, humans or AI agents may use this output as approved implementation guidance.","Continuity Layer does not silently mutate project files."],"continuity_updates":{"event_summary":"PR Reviewer inspected a patch/diff.","branch_suggestions":["Follow up on PR review findings"],"drift_warnings":[]}})
     }
+}
+
+fn enrich_workflow_output(mut output: Value) -> Value {
+    if let Some(findings) = output["findings"].as_array_mut() {
+        for finding in findings {
+            let severity = finding["severity"].as_i64().unwrap_or(1);
+            let evidence = finding["evidence_grade"].as_str().unwrap_or("suspected");
+            let impact = finding["stability_impact"].as_str().unwrap_or(if severity >= 3 { "blocks-current-stability" } else { "future-hardening" });
+            let priority = if severity >= 3 { "High priority." } else if severity == 2 { "Medium priority." } else { "Low priority." };
+            let evidence_text = match evidence {
+                "confirmed" => "confirmed by evidence",
+                "future-risk" => "a future risk, not necessarily broken today",
+                _ => "suspected and worth checking"
+            };
+            let impact_text = if impact == "blocks-current-stability" {
+                "This may block current stability."
+            } else {
+                "This is good future hardening, not automatically a release blocker."
+            };
+            finding["result_meaning"] = json!(format!("{priority} {evidence_text}. {impact_text}"));
+        }
+    }
+    output
 }
 
 #[tauri::command]
@@ -1166,15 +1941,25 @@ pub fn run() {
             get_overview,
             add_project_update,
             accept_extraction,
+            get_decision_review,
+            approve_decision_suggestion,
+            dismiss_decision_suggestion,
             scan_local_projects,
             track_candidate,
             add_folder_snapshot,
             generate_health_report,
+            get_health_report,
+            get_validation_summary,
+            refresh_validation_summary,
             export_project,
             get_context_packet,
             get_project_memory,
             archive_memory,
             restore_memory,
+            accept_source_memory,
+            dismiss_extraction_draft,
+            memory_repair_preview,
+            memory_repair_apply,
             get_azari_trial_benchmark,
             list_workflow_modules,
             run_workflow,

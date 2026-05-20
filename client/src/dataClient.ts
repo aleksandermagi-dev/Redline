@@ -80,6 +80,21 @@ async function tauriApi<T>(path: string, options?: HttpOptions): Promise<T> {
     return invoke<T>("accept_extraction", { projectId: acceptExtractionMatch[1], runId: acceptExtractionMatch[2], input: body });
   }
 
+  const decisionReviewMatch = cleanPath.match(/^\/api\/projects\/([^/]+)\/decision-review$/);
+  if (decisionReviewMatch && method === "GET") {
+    return invoke<T>("get_decision_review", { projectId: decisionReviewMatch[1] });
+  }
+
+  const approveDecisionMatch = cleanPath.match(/^\/api\/projects\/([^/]+)\/decision-review\/([^/]+)\/([^/]+)\/approve$/);
+  if (approveDecisionMatch && method === "POST") {
+    return invoke<T>("approve_decision_suggestion", { projectId: approveDecisionMatch[1], draftId: approveDecisionMatch[2], decisionIndex: Number(approveDecisionMatch[3]) });
+  }
+
+  const dismissDecisionMatch = cleanPath.match(/^\/api\/projects\/([^/]+)\/decision-review\/([^/]+)\/([^/]+)\/dismiss$/);
+  if (dismissDecisionMatch && method === "POST") {
+    return invoke<T>("dismiss_decision_suggestion", { projectId: dismissDecisionMatch[1], draftId: dismissDecisionMatch[2], decisionIndex: Number(dismissDecisionMatch[3]), input: body });
+  }
+
   const folderSnapshotMatch = cleanPath.match(/^\/api\/projects\/([^/]+)\/folder-snapshots$/);
   if (folderSnapshotMatch && method === "POST") {
     return invoke<T>("add_folder_snapshot", { projectId: folderSnapshotMatch[1], input: body });
@@ -88,6 +103,21 @@ async function tauriApi<T>(path: string, options?: HttpOptions): Promise<T> {
   const healthMatch = cleanPath.match(/^\/api\/projects\/([^/]+)\/reports\/health$/);
   if (healthMatch && method === "POST") {
     return invoke<T>("generate_health_report", { projectId: healthMatch[1] });
+  }
+
+  const getHealthMatch = cleanPath.match(/^\/api\/projects\/([^/]+)\/health$/);
+  if (getHealthMatch && method === "GET") {
+    return invoke<T>("get_health_report", { projectId: getHealthMatch[1] });
+  }
+
+  const getValidationMatch = cleanPath.match(/^\/api\/projects\/([^/]+)\/validation$/);
+  if (getValidationMatch && method === "GET") {
+    return invoke<T>("get_validation_summary", { projectId: getValidationMatch[1] });
+  }
+
+  const refreshValidationMatch = cleanPath.match(/^\/api\/projects\/([^/]+)\/validation\/refresh$/);
+  if (refreshValidationMatch && method === "POST") {
+    return invoke<T>("refresh_validation_summary", { projectId: refreshValidationMatch[1], input: body });
   }
 
   const exportMatch = cleanPath.match(/^\/api\/projects\/([^/]+)\/export$/);
@@ -113,6 +143,26 @@ async function tauriApi<T>(path: string, options?: HttpOptions): Promise<T> {
   const restoreMemoryMatch = cleanPath.match(/^\/api\/projects\/([^/]+)\/memory\/([^/]+)\/([^/]+)\/restore$/);
   if (restoreMemoryMatch && method === "POST") {
     return invoke<T>("restore_memory", { projectId: restoreMemoryMatch[1], recordType: restoreMemoryMatch[2], recordId: restoreMemoryMatch[3] });
+  }
+
+  const acceptSourceMemoryMatch = cleanPath.match(/^\/api\/projects\/([^/]+)\/memory\/source\/([^/]+)\/accept$/);
+  if (acceptSourceMemoryMatch && method === "POST") {
+    return invoke<T>("accept_source_memory", { projectId: acceptSourceMemoryMatch[1], recordId: acceptSourceMemoryMatch[2] });
+  }
+
+  const dismissDraftMatch = cleanPath.match(/^\/api\/projects\/([^/]+)\/drafts\/([^/]+)\/dismiss$/);
+  if (dismissDraftMatch && method === "POST") {
+    return invoke<T>("dismiss_extraction_draft", { projectId: dismissDraftMatch[1], draftId: dismissDraftMatch[2], input: body });
+  }
+
+  const repairPreviewMatch = cleanPath.match(/^\/api\/projects\/([^/]+)\/memory\/repair-preview$/);
+  if (repairPreviewMatch && method === "GET") {
+    return invoke<T>("memory_repair_preview", { projectId: repairPreviewMatch[1] });
+  }
+
+  const repairApplyMatch = cleanPath.match(/^\/api\/projects\/([^/]+)\/memory\/repair-apply$/);
+  if (repairApplyMatch && method === "POST") {
+    return invoke<T>("memory_repair_apply", { projectId: repairApplyMatch[1] });
   }
 
   const runWorkflowMatch = cleanPath.match(/^\/api\/projects\/([^/]+)\/workflows\/([^/]+)\/run$/);

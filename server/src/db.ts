@@ -6,11 +6,17 @@ import type {
   ArchiveMeta,
   ConceptNode,
   DecisionRecord,
+  DecisionReviewGroup,
+  DecisionReviewState,
+  DecisionReviewSuggestion,
   DriftWarning,
   ExtractionDraft,
   ExtractionDraftPayload,
   ExtractionRun,
   FolderSnapshot,
+  MemoryRepairAction,
+  MemoryRepairPreview,
+  MemoryRepairResult,
   Project,
   ProjectCheck,
   ProjectEvent,
@@ -19,11 +25,14 @@ import type {
   ProjectOverview,
   ProjectSignal,
   ProjectStatus,
+  ProjectValidationSummary,
+  SourceMemoryRecord,
   MemoryItem,
   MemoryRecordType,
   TaskRecord,
   WorkflowRun
 } from "../../shared/types";
+import { driftExplanation, healthInterpretation, validationExplanation } from "../../shared/readability";
 
 const json = {
   parse<T>(value: string | null | undefined, fallback: T): T {
@@ -38,6 +47,8 @@ const json = {
     return JSON.stringify(value ?? []);
   }
 };
+
+export const currentHealthModelVersion = "health-v2";
 
 export function createDb(dbPath = process.env.PCA_DB_PATH ?? path.join(process.cwd(), "data", "project-continuity.sqlite")) {
   fs.mkdirSync(path.dirname(dbPath), { recursive: true });
@@ -164,6 +175,20 @@ function migrate(db: Database.Database) {
       timestamp TEXT NOT NULL
     );
 
+    CREATE TABLE IF NOT EXISTS source_memory_records (
+      id TEXT PRIMARY KEY,
+      project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+      source_kind TEXT NOT NULL,
+      title TEXT NOT NULL,
+      summary TEXT NOT NULL,
+      source_paths TEXT NOT NULL DEFAULT '[]',
+      status TEXT NOT NULL DEFAULT 'pending',
+      provenance_snapshot_id TEXT,
+      provenance_extraction_run_id TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
     CREATE TABLE IF NOT EXISTS extraction_runs (
       id TEXT PRIMARY KEY,
       project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
@@ -181,6 +206,19 @@ function migrate(db: Database.Database) {
       payload TEXT NOT NULL,
       accepted_at TEXT,
       created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS extraction_decision_reviews (
+      id TEXT PRIMARY KEY,
+      project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+      draft_id TEXT NOT NULL REFERENCES extraction_drafts(id) ON DELETE CASCADE,
+      run_id TEXT NOT NULL REFERENCES extraction_runs(id) ON DELETE CASCADE,
+      event_id TEXT NOT NULL REFERENCES project_events(id) ON DELETE CASCADE,
+      decision_index INTEGER NOT NULL,
+      status TEXT NOT NULL,
+      reason TEXT NOT NULL DEFAULT '',
+      reviewed_at TEXT NOT NULL,
+      UNIQUE(project_id, draft_id, decision_index)
     );
 
     CREATE TABLE IF NOT EXISTS folder_snapshots (
@@ -216,6 +254,17 @@ function migrate(db: Database.Database) {
       timestamp TEXT NOT NULL
     );
 
+    CREATE TABLE IF NOT EXISTS project_validation_summaries (
+      id TEXT PRIMARY KEY,
+      project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+      status TEXT NOT NULL,
+      primary_command TEXT NOT NULL DEFAULT '',
+      detected_commands TEXT NOT NULL DEFAULT '[]',
+      last_failure_summary TEXT NOT NULL DEFAULT '',
+      source TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
     CREATE TABLE IF NOT EXISTS workflow_runs (
       id TEXT PRIMARY KEY,
       project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
@@ -235,6 +284,9 @@ function migrate(db: Database.Database) {
     ensureColumn(db, table, "archived_at", "TEXT");
     ensureColumn(db, table, "archived_reason", "TEXT");
   }
+  ensureColumn(db, "project_health_reports", "health_model_version", "TEXT");
+  ensureColumn(db, "extraction_drafts", "dismissed_at", "TEXT");
+  ensureColumn(db, "extraction_drafts", "dismissed_reason", "TEXT");
 }
 
 const archiveTables: Array<{ type: MemoryRecordType; table: string }> = [
@@ -247,7 +299,9 @@ const archiveTables: Array<{ type: MemoryRecordType; table: string }> = [
   { type: "snapshot", table: "folder_snapshots" },
   { type: "check", table: "project_checks" },
   { type: "signal", table: "project_signals" },
-  { type: "workflow", table: "workflow_runs" }
+  { type: "workflow", table: "workflow_runs" },
+  { type: "source", table: "source_memory_records" },
+  { type: "validation", table: "project_validation_summaries" }
 ];
 
 function ensureColumn(db: Database.Database, table: string, column: string, type: string) {
@@ -297,7 +351,16 @@ export function createProject(db: AppDb, input: { name: string; description?: st
 }
 
 export function listProjects(db: AppDb): Project[] {
-  return db.prepare("SELECT * FROM projects ORDER BY updated_at DESC").all().map((row) => toProject(row as Record<string, unknown>));
+  return db.prepare("SELECT * FROM projects ORDER BY updated_at DESC").all().map((row) => {
+    const project = toProject(row as Record<string, unknown>);
+    if (project.health_score && isLatestHealthLegacy(db, project.id)) return { ...project, health_score: 0 };
+    return project;
+  });
+}
+
+function isLatestHealthLegacy(db: AppDb, projectId: string) {
+  const row = db.prepare("SELECT health_model_version FROM project_health_reports WHERE project_id = ? ORDER BY timestamp DESC LIMIT 1").get(projectId) as { health_model_version?: string } | undefined;
+  return Boolean(row && row.health_model_version !== currentHealthModelVersion);
 }
 
 export function getProject(db: AppDb, projectId: string): Project | undefined {
@@ -365,11 +428,13 @@ export function getOverview(db: AppDb, projectId: string): ProjectOverview | und
   const tasks = mapRows(db, "SELECT * FROM task_records WHERE project_id = ? AND archived_at IS NULL ORDER BY status, priority DESC, updated_at DESC", projectId, toTask);
   const driftWarnings = mapRows(db, "SELECT * FROM drift_warnings WHERE project_id = ? AND archived_at IS NULL ORDER BY severity DESC, timestamp DESC", projectId, toDrift);
   const healthRow = db.prepare("SELECT * FROM project_health_reports WHERE project_id = ? ORDER BY timestamp DESC LIMIT 1").get(projectId);
-  const pendingDrafts = mapRows(db, "SELECT * FROM extraction_drafts WHERE project_id = ? AND accepted_at IS NULL ORDER BY created_at DESC", projectId, toDraft);
+  const pendingDrafts = mapRows(db, "SELECT * FROM extraction_drafts WHERE project_id = ? AND accepted_at IS NULL AND dismissed_at IS NULL ORDER BY created_at DESC", projectId, toDraft);
   const folderSnapshots = mapRows(db, "SELECT * FROM folder_snapshots WHERE project_id = ? AND archived_at IS NULL ORDER BY timestamp DESC LIMIT 10", projectId, toFolderSnapshot);
   const checks = mapRows(db, "SELECT * FROM project_checks WHERE project_id = ? AND archived_at IS NULL ORDER BY check_type, confidence DESC, command", projectId, toProjectCheck);
   const signals = mapRows(db, "SELECT * FROM project_signals WHERE project_id = ? AND archived_at IS NULL ORDER BY severity DESC, timestamp DESC", projectId, toProjectSignal);
   const workflowRuns = mapRows(db, "SELECT * FROM workflow_runs WHERE project_id = ? AND archived_at IS NULL ORDER BY created_at DESC", projectId, toWorkflowRun);
+  const sourceMemory = mapRows(db, "SELECT * FROM source_memory_records WHERE project_id = ? AND status = 'active' AND archived_at IS NULL ORDER BY updated_at DESC", projectId, toSourceMemory);
+  const validationSummary = getProjectValidationSummary(db, projectId) ?? refreshProjectValidationSummary(db, projectId);
   return {
     project,
     events,
@@ -384,6 +449,8 @@ export function getOverview(db: AppDb, projectId: string): ProjectOverview | und
     checks,
     signals,
     workflowRuns,
+    sourceMemory,
+    validationSummary,
     archived_memory_count: archivedMemoryCount(db, projectId)
   };
 }
@@ -412,6 +479,44 @@ export function insertFolderSnapshot(db: AppDb, snapshot: FolderSnapshot) {
   db.prepare("UPDATE projects SET updated_at = ? WHERE id = ?").run(snapshot.timestamp, snapshot.project_id);
 }
 
+export function insertSourceMemoryRecords(db: AppDb, records: SourceMemoryRecord[]): SourceMemoryRecord[] {
+  if (!records.length) return records;
+  const existing = new Set(
+    db.prepare("SELECT source_kind, title, source_paths FROM source_memory_records WHERE project_id = ?")
+      .all(records[0].project_id)
+      .map((row) => sourceMemoryKey({
+        source_kind: String((row as Record<string, unknown>).source_kind) as SourceMemoryRecord["source_kind"],
+        title: String((row as Record<string, unknown>).title),
+        source_paths: json.parse(String((row as Record<string, unknown>).source_paths ?? "[]"), [])
+      }))
+  );
+  const stmt = db.prepare(`
+    INSERT INTO source_memory_records (id, project_id, source_kind, title, summary, source_paths, status, provenance_snapshot_id, provenance_extraction_run_id, created_at, updated_at)
+    VALUES (@id, @project_id, @source_kind, @title, @summary, @source_paths, @status, @provenance_snapshot_id, @provenance_extraction_run_id, @created_at, @updated_at)
+  `);
+  const inserted: SourceMemoryRecord[] = [];
+  const tx = db.transaction(() => {
+    for (const record of records) {
+      const key = sourceMemoryKey(record);
+      if (existing.has(key)) continue;
+      existing.add(key);
+      stmt.run({
+        ...record,
+        source_paths: json.stringify(record.source_paths),
+        provenance_snapshot_id: record.provenance_snapshot_id ?? null,
+        provenance_extraction_run_id: record.provenance_extraction_run_id ?? null
+      });
+      inserted.push(record);
+    }
+  });
+  tx();
+  return inserted;
+}
+
+function sourceMemoryKey(record: Pick<SourceMemoryRecord, "source_kind" | "title" | "source_paths">) {
+  return `${record.source_kind}:${record.title.toLowerCase()}:${record.source_paths.map((item) => item.toLowerCase()).sort().join("|")}`;
+}
+
 export function replaceProjectChecks(db: AppDb, projectId: string, checks: Omit<ProjectCheck, "id" | "project_id" | "last_seen">[]): ProjectCheck[] {
   const timestamp = now();
   const rows = checks.map((check) => ({ ...check, id: id(), project_id: projectId, last_seen: timestamp }));
@@ -421,6 +526,7 @@ export function replaceProjectChecks(db: AppDb, projectId: string, checks: Omit<
     rows.forEach((row) => stmt.run(row));
   });
   tx();
+  refreshProjectValidationSummary(db, projectId);
   return rows;
 }
 
@@ -444,10 +550,23 @@ export function getProjectMemory(db: AppDb, projectId: string): ProjectMemory | 
   if (!getProject(db, projectId)) return undefined;
   const active: MemoryItem[] = [];
   const archived: MemoryItem[] = [];
-  const pending = mapRows(db, "SELECT * FROM extraction_drafts WHERE project_id = ? AND accepted_at IS NULL ORDER BY created_at DESC", projectId, toDraft)
+  const dismissed = mapRows(db, "SELECT * FROM extraction_drafts WHERE project_id = ? AND accepted_at IS NULL AND dismissed_at IS NOT NULL ORDER BY created_at DESC", projectId, toDraft)
     .map((draft): MemoryItem => ({
       id: draft.id,
-      type: "event",
+      type: "draft",
+      title: "Dismissed extraction draft",
+      body: draft.payload.projectSummary || `Draft contains ${draft.payload.decisions.length} decision(s), ${draft.payload.branches.length} branch(es), ${draft.payload.tasks.length} task(s).`,
+      source: `event:${draft.event_id}`,
+      timestamp: draft.dismissed_at ?? draft.created_at,
+      status: "dismissed",
+      archived_at: draft.dismissed_at,
+      archived_reason: draft.dismissed_reason,
+      provenance: draft.run_id
+    }));
+  const pending = mapRows(db, "SELECT * FROM extraction_drafts WHERE project_id = ? AND accepted_at IS NULL AND dismissed_at IS NULL ORDER BY created_at DESC", projectId, toDraft)
+    .map((draft): MemoryItem => ({
+      id: draft.id,
+      type: "draft",
       title: "Pending extraction draft",
       body: draft.payload.projectSummary || `Draft contains ${draft.payload.decisions.length} decision(s), ${draft.payload.branches.length} branch(es), ${draft.payload.tasks.length} task(s).`,
       source: `event:${draft.event_id}`,
@@ -456,7 +575,7 @@ export function getProjectMemory(db: AppDb, projectId: string): ProjectMemory | 
       provenance: draft.run_id
     }));
 
-  const push = (item: MemoryItem) => (item.status === "archived" ? archived : active).push(item);
+  const push = (item: MemoryItem) => (item.status === "archived" || item.status === "dismissed" ? archived : active).push(item);
   allEvents(db, projectId).forEach((item) => push(eventMemory(item)));
   allDecisions(db, projectId).forEach((item) => push(decisionMemory(item)));
   allConcepts(db, projectId).forEach((item) => push(conceptMemory(item)));
@@ -467,16 +586,64 @@ export function getProjectMemory(db: AppDb, projectId: string): ProjectMemory | 
   allChecks(db, projectId).forEach((item) => push(checkMemory(item)));
   allSignals(db, projectId).forEach((item) => push(signalMemory(item)));
   allWorkflowRuns(db, projectId).forEach((item) => push(workflowMemory(item)));
+  allValidationSummaries(db, projectId).forEach((item) => {
+    const memory = validationMemory(item);
+    if (item.status === "failing" || item.status === "stale" || item.status === "needs-setup" || item.archived_at) push(memory);
+  });
+  allSourceMemory(db, projectId).forEach((item) => {
+    const memoryItem = sourceMemoryItem(item);
+    if (!item.archived_at && item.status === "pending") pending.push({ ...memoryItem, status: "pending" });
+    else push(memoryItem);
+  });
 
+  archived.push(...dismissed);
   const sources = new Set([...active, ...archived].map((item) => item.source).filter(Boolean));
+  const core = active.filter((item) => ["event", "decision", "concept", "branch", "task", "drift", "workflow", "validation"].includes(item.type));
+  const sourceGroup = active.filter((item) => item.type === "source");
+  const operational = [
+    ...active.filter((item) => ["snapshot", "check", "signal"].includes(item.type)),
+    ...allChecks(db, projectId).filter((item) => !item.archived_at).map(checkMemory),
+    ...allSignals(db, projectId).filter((item) => !item.archived_at).map(signalMemory),
+    ...allSnapshots(db, projectId).filter((item) => !item.archived_at).map(snapshotMemory)
+  ].sort(sortMemory);
   return {
     project_id: projectId,
     generated_at: now(),
-    active: active.sort(sortMemory),
+    active: core.sort(sortMemory),
     pending,
     archived: archived.sort(sortMemory),
-    counts: { active: active.length, pending: pending.length, archived: archived.length, sources: sources.size }
+    counts: { active: core.length + sourceGroup.length, pending: pending.length, archived: archived.length, sources: sources.size },
+    groups: { core: core.sort(sortMemory), source: sourceGroup.sort(sortMemory), operational, pending, archived: archived.sort(sortMemory) }
   };
+}
+
+export function getProjectValidationSummary(db: AppDb, projectId: string): ProjectValidationSummary | undefined {
+  const row = db.prepare("SELECT * FROM project_validation_summaries WHERE project_id = ? AND archived_at IS NULL ORDER BY updated_at DESC LIMIT 1").get(projectId);
+  return row ? toValidationSummary(row as Record<string, unknown>) : undefined;
+}
+
+export function refreshProjectValidationSummary(db: AppDb, projectId: string, input?: { status?: ProjectValidationSummary["status"]; failure?: string; source?: string }): ProjectValidationSummary | undefined {
+  if (!getProject(db, projectId)) return undefined;
+  const checks = getProjectChecks(db, projectId);
+  const primary = checks.find((check) => check.check_type === "validation") ?? checks.find((check) => check.check_type === "test") ?? checks.find((check) => check.check_type === "build") ?? checks[0];
+  const status: ProjectValidationSummary["status"] = input?.status ?? (checks.some((check) => ["test", "validation"].includes(check.check_type)) ? "unknown" : "needs-setup");
+  const timestamp = now();
+  db.prepare("UPDATE project_validation_summaries SET archived_at = ?, archived_reason = ? WHERE project_id = ? AND archived_at IS NULL").run(timestamp, "Replaced by refreshed validation summary.", projectId);
+  const summary: ProjectValidationSummary = {
+    id: id(),
+    project_id: projectId,
+    status,
+    primary_command: primary?.command ?? "",
+    detected_commands: checks.map(({ command, check_type, source, confidence }) => ({ command, check_type, source, confidence })),
+    last_failure_summary: input?.failure ?? "",
+    source: input?.source ?? "detected-checks",
+    updated_at: timestamp
+  };
+  db.prepare(`
+    INSERT INTO project_validation_summaries (id, project_id, status, primary_command, detected_commands, last_failure_summary, source, updated_at)
+    VALUES (@id, @project_id, @status, @primary_command, @detected_commands, @last_failure_summary, @source, @updated_at)
+  `).run({ ...summary, detected_commands: json.stringify(summary.detected_commands) });
+  return summary;
 }
 
 export function archiveMemoryRecord(db: AppDb, projectId: string, type: MemoryRecordType, recordId: string, reason = ""): ProjectMemory | undefined {
@@ -493,6 +660,224 @@ export function restoreMemoryRecord(db: AppDb, projectId: string, type: MemoryRe
   const result = db.prepare(`UPDATE ${table} SET archived_at = NULL, archived_reason = NULL WHERE project_id = ? AND id = ?`).run(projectId, recordId);
   if (!result.changes) return undefined;
   return getProjectMemory(db, projectId);
+}
+
+export function acceptSourceMemoryRecord(db: AppDb, projectId: string, recordId: string): ProjectMemory | undefined {
+  if (!getProject(db, projectId)) return undefined;
+  const timestamp = now();
+  const result = db.prepare("UPDATE source_memory_records SET status = 'active', updated_at = ? WHERE project_id = ? AND id = ? AND archived_at IS NULL").run(timestamp, projectId, recordId);
+  if (!result.changes) return undefined;
+  return getProjectMemory(db, projectId);
+}
+
+export function dismissExtractionDraft(db: AppDb, projectId: string, draftId: string, reason = "Dismissed from Memory tab."): ProjectMemory | undefined {
+  if (!getProject(db, projectId)) return undefined;
+  const timestamp = now();
+  const result = db.prepare("UPDATE extraction_drafts SET dismissed_at = ?, dismissed_reason = ? WHERE project_id = ? AND id = ? AND accepted_at IS NULL AND dismissed_at IS NULL").run(timestamp, reason, projectId, draftId);
+  if (!result.changes) return undefined;
+  db.prepare("UPDATE extraction_runs SET status = 'dismissed' WHERE id = (SELECT run_id FROM extraction_drafts WHERE id = ?)").run(draftId);
+  return getProjectMemory(db, projectId);
+}
+
+export function createMemoryRepairPreview(db: AppDb, projectId: string): MemoryRepairPreview | undefined {
+  const overview = getOverview(db, projectId);
+  if (!overview) return undefined;
+  const actions: MemoryRepairAction[] = [];
+  const rootIsFixture = /(^|[\\/])fixtures?([\\/]|$)/i.test(overview.folderSnapshots[0]?.folder_path ?? "");
+
+  for (const event of overview.events) {
+    if (/Folder snapshot from /.test(event.summary) && event.summary.length > 2400) {
+      actions.push({
+        id: `archive-event:${event.id}`,
+        action_type: "archive-event",
+        title: "Archive oversized scan event",
+        description: "This scan event contains full file excerpts and can flood active timeline memory. The folder snapshot remains preserved.",
+        record_type: "event",
+        record_id: event.id,
+        severity: "warning"
+      });
+    }
+  }
+
+  for (const draft of overview.pendingDrafts) {
+    const size = JSON.stringify(draft.payload).length;
+    if (size > 3500 || /Folder snapshot from /.test(draft.payload.projectSummary ?? "")) {
+      actions.push({
+        id: `dismiss-draft:${draft.id}`,
+        action_type: "dismiss-draft",
+        title: "Dismiss noisy extraction draft",
+        description: "This pending draft appears to be derived from a large scan payload. Dismissing keeps history but removes it from review pressure.",
+        record_type: "draft",
+        record_id: draft.id,
+        severity: "warning"
+      });
+    }
+  }
+
+  for (const check of overview.checks) {
+    if (!rootIsFixture && (/^fixtures?\//i.test(check.source) || isGenericOrNestedValidationCheck(check.command, check.source))) {
+      actions.push({
+        id: `archive-check:${check.id}`,
+        action_type: "archive-check",
+        title: "Archive fixture-derived detected check",
+        description: `${check.command} was detected from ${check.source}; root project checks should win over nested fixture or generic documentation checks.`,
+        record_type: "check",
+        record_id: check.id,
+        severity: "warning"
+      });
+    }
+  }
+
+  for (const branch of overview.branches) {
+    if (isReadmeProductNoise(`${branch.branch_name}\n${branch.description}\n${branch.current_summary}`)) {
+      actions.push({
+        id: `archive-branch:${branch.id}`,
+        action_type: "archive-branch",
+        title: "Archive README-derived fake branch",
+        description: "This branch looks like product framing from a README, not a real unresolved path.",
+        record_type: "branch",
+        record_id: branch.id,
+        severity: "warning"
+      });
+    }
+  }
+
+  for (const task of overview.tasks) {
+    if (isReadmeProductNoise(`${task.task}\n${task.rationale}`)) {
+      actions.push({
+        id: `archive-task:${task.id}`,
+        action_type: "archive-task",
+        title: "Archive README-derived fake task",
+        description: "This task looks like descriptive product copy rather than an execution item.",
+        record_type: "task",
+        record_id: task.id,
+        severity: "warning"
+      });
+    }
+  }
+
+  for (const warning of overview.driftWarnings) {
+    const text = `${warning.drift_type}\n${warning.description}\n${warning.evidence.join("\n")}`;
+    if (warning.drift_type === "direction-change" && isReadmeProductNoise(text)) {
+      actions.push({
+        id: `archive-drift:${warning.id}`,
+        action_type: "archive-drift",
+        title: "Archive first-import README drift warning",
+        description: "This direction-change warning appears to come from first-import product copy rather than a real pivot.",
+        record_type: "drift",
+        record_id: warning.id,
+        severity: "warning"
+      });
+    }
+  }
+
+  const pendingSources = db.prepare("SELECT * FROM source_memory_records WHERE project_id = ? AND status = 'pending' AND archived_at IS NULL ORDER BY updated_at DESC").all(projectId).map((row) => toSourceMemory(row as Record<string, unknown>));
+  const seenSources = new Set<string>();
+  for (const source of pendingSources) {
+    const key = sourceMemoryKey(source);
+    const nestedFixtureOnly = source.source_paths.length > 0 && source.source_paths.every((sourcePath) => /^fixtures?\//i.test(sourcePath));
+    if (!rootIsFixture && nestedFixtureOnly) {
+      actions.push({
+        id: `archive-source:${source.id}`,
+        action_type: "archive-source",
+        title: "Archive nested fixture source summary",
+        description: `${source.title} came from a nested fixture and should not dominate this project memory.`,
+        record_type: "source",
+        record_id: source.id,
+        severity: "info"
+      });
+    } else if (seenSources.has(key)) {
+      actions.push({
+        id: `archive-source:${source.id}`,
+        action_type: "archive-source",
+        title: "Archive duplicate source summary",
+        description: `${source.title} duplicates another pending source summary for the same paths.`,
+        record_type: "source",
+        record_id: source.id,
+        severity: "info"
+      });
+    } else {
+      seenSources.add(key);
+    }
+  }
+
+  const rootSummary = bestRootSourceSummary([...overview.sourceMemory, ...pendingSources]);
+  const projectText = `${overview.project.description}\n${overview.project.current_state_summary}`;
+  if (rootSummary && /^#?\s*Azari Continuity Trial/i.test(projectText) && !/azari/i.test(overview.project.name)) {
+    actions.push({
+      id: "rebuild-summary:root-source",
+      action_type: "rebuild-summary",
+      title: "Rebuild stale fixture-derived project summary",
+      description: "The current project summary appears to come from a fixture. Rebuild it from the best root README/source summary.",
+      severity: "strong",
+      preview_value: rootSummary.summary
+    });
+  }
+  if (overview.checks.length && !overview.validationSummary) {
+    actions.push({
+      id: "refresh-validation:summary",
+      action_type: "refresh-validation",
+      title: "Build consolidated validation summary",
+      description: "Detected checks are available but no project-level validation summary exists yet.",
+      record_type: "validation",
+      severity: "info"
+    });
+  }
+
+  return {
+    project_id: projectId,
+    generated_at: now(),
+    actions,
+    summary: actions.length ? `${actions.length} memory repair action(s) are available for review.` : "No obvious memory flood or stale-source repair actions were found."
+  };
+}
+
+export function applyMemoryRepair(db: AppDb, projectId: string): MemoryRepairResult | undefined {
+  const preview = createMemoryRepairPreview(db, projectId);
+  if (!preview) return undefined;
+  const timestamp = now();
+  const tx = db.transaction(() => {
+    for (const action of preview.actions) {
+      if (action.action_type === "archive-event" && action.record_id) {
+        db.prepare("UPDATE project_events SET archived_at = ?, archived_reason = ? WHERE project_id = ? AND id = ? AND archived_at IS NULL").run(timestamp, "Archived by Continuity QA repair.", projectId, action.record_id);
+      } else if (action.action_type === "dismiss-draft" && action.record_id) {
+        db.prepare("UPDATE extraction_drafts SET dismissed_at = ?, dismissed_reason = ? WHERE project_id = ? AND id = ? AND accepted_at IS NULL AND dismissed_at IS NULL").run(timestamp, "Dismissed by Continuity QA repair.", projectId, action.record_id);
+        db.prepare("UPDATE extraction_runs SET status = 'dismissed' WHERE id = (SELECT run_id FROM extraction_drafts WHERE id = ?)").run(action.record_id);
+      } else if (action.action_type === "archive-source" && action.record_id) {
+        db.prepare("UPDATE source_memory_records SET archived_at = ?, archived_reason = ?, updated_at = ? WHERE project_id = ? AND id = ? AND archived_at IS NULL").run(timestamp, "Archived by Continuity QA repair.", timestamp, projectId, action.record_id);
+      } else if (action.action_type === "archive-check" && action.record_id) {
+        db.prepare("UPDATE project_checks SET archived_at = ?, archived_reason = ? WHERE project_id = ? AND id = ? AND archived_at IS NULL").run(timestamp, "Archived by Continuity QA repair.", projectId, action.record_id);
+      } else if (action.action_type === "archive-branch" && action.record_id) {
+        db.prepare("UPDATE branch_records SET archived_at = ?, archived_reason = ? WHERE project_id = ? AND id = ? AND archived_at IS NULL").run(timestamp, "Archived by Continuity QA repair.", projectId, action.record_id);
+      } else if (action.action_type === "archive-task" && action.record_id) {
+        db.prepare("UPDATE task_records SET archived_at = ?, archived_reason = ? WHERE project_id = ? AND id = ? AND archived_at IS NULL").run(timestamp, "Archived by Continuity QA repair.", projectId, action.record_id);
+      } else if (action.action_type === "archive-drift" && action.record_id) {
+        db.prepare("UPDATE drift_warnings SET archived_at = ?, archived_reason = ? WHERE project_id = ? AND id = ? AND archived_at IS NULL").run(timestamp, "Archived by Continuity QA repair.", projectId, action.record_id);
+      } else if (action.action_type === "rebuild-summary" && action.preview_value) {
+        db.prepare("UPDATE projects SET description = ?, current_state_summary = ?, updated_at = ? WHERE id = ?").run(action.preview_value, action.preview_value, timestamp, projectId);
+      } else if (action.action_type === "refresh-validation") {
+        refreshProjectValidationSummary(db, projectId);
+      }
+    }
+  });
+  tx();
+  return { project_id: projectId, applied_at: timestamp, applied_actions: preview.actions, memory: getProjectMemory(db, projectId)! };
+}
+
+function isReadmeProductNoise(text: string) {
+  return /tracks? not just what changed|why it changed|why your project evolved|shared project memory|local-first project continuity|continuity layer is|long-running,? evolving work|stop re-explaining your project/i.test(text);
+}
+
+function isGenericOrNestedValidationCheck(command: string, source: string) {
+  return /(^|\/)(fixtures?|demo|demos|logs?|backup|backups|exports?|\.pytest_cache)(\/|$)/i.test(source)
+    || /^(system_sweep|validate|health check)$/i.test(command);
+}
+
+function bestRootSourceSummary(records: SourceMemoryRecord[]) {
+  return records
+    .filter((record) => record.source_kind === "markdown" && record.source_paths.some((sourcePath) => /(^|\/)readme\.md$/i.test(sourcePath)))
+    .sort((a, b) => Math.min(...a.source_paths.map((sourcePath) => sourcePath.split("/").length)) - Math.min(...b.source_paths.map((sourcePath) => sourcePath.split("/").length)))
+    [0];
 }
 
 export function insertWorkflowRun(db: AppDb, run: WorkflowRun): WorkflowRun {
@@ -578,8 +963,101 @@ export function rejectWorkflowRun(db: AppDb, projectId: string, runId: string, r
   return getWorkflowRun(db, projectId, runId);
 }
 
+export function getDecisionReview(db: AppDb, projectId: string): DecisionReviewState | undefined {
+  if (!getProject(db, projectId)) return undefined;
+  const drafts = mapRows(db, "SELECT * FROM extraction_drafts WHERE project_id = ? AND accepted_at IS NULL AND dismissed_at IS NULL ORDER BY created_at DESC", projectId, toDraft);
+  const reviewRows = db.prepare("SELECT * FROM extraction_decision_reviews WHERE project_id = ?").all(projectId) as Array<Record<string, unknown>>;
+  const reviews = new Map(reviewRows.map((row) => [`${row.draft_id}:${row.decision_index}`, row]));
+  const suggestions: DecisionReviewSuggestion[] = [];
+  let dismissed = 0;
+  for (const draft of drafts) {
+    draft.payload.decisions.forEach((decision, decisionIndex) => {
+      const row = reviews.get(`${draft.id}:${decisionIndex}`);
+      const status = row?.status ? String(row.status) as DecisionReviewSuggestion["review_status"] : "pending";
+      if (status === "dismissed") dismissed += 1;
+      if (status !== "pending") return;
+      const issue = decisionIssue(decision.decision, decision.served_goal, decision.source);
+      suggestions.push({
+        draft_id: draft.id,
+        run_id: draft.run_id,
+        event_id: draft.event_id,
+        decision_index: decisionIndex,
+        issue_key: issue.key,
+        issue_title: issue.title,
+        decision,
+        source: decision.source || `event:${draft.event_id}`,
+        created_at: draft.created_at,
+        review_status: status,
+        reviewed_at: row?.reviewed_at ? String(row.reviewed_at) : undefined,
+        review_reason: row?.reason ? String(row.reason) : undefined
+      });
+    });
+  }
+  const groupsByKey = new Map<string, DecisionReviewGroup>();
+  for (const suggestion of suggestions) {
+    const group = groupsByKey.get(suggestion.issue_key) ?? { issue_key: suggestion.issue_key, issue_title: suggestion.issue_title, suggestions: [] };
+    group.suggestions.push(suggestion);
+    groupsByKey.set(suggestion.issue_key, group);
+  }
+  const accepted = db.prepare("SELECT COUNT(*) AS count FROM decision_records WHERE project_id = ? AND archived_at IS NULL").get(projectId) as { count: number };
+  return {
+    project_id: projectId,
+    generated_at: now(),
+    accepted_decision_count: Number(accepted.count ?? 0),
+    pending_decision_count: suggestions.length,
+    dismissed_decision_count: dismissed,
+    groups: Array.from(groupsByKey.values()).sort((a, b) => b.suggestions.length - a.suggestions.length || a.issue_title.localeCompare(b.issue_title))
+  };
+}
+
+export function approveDecisionSuggestion(db: AppDb, projectId: string, draftId: string, decisionIndex: number): DecisionReviewState | undefined {
+  const draft = getPendingDraftById(db, projectId, draftId);
+  const decision = draft?.payload.decisions[decisionIndex];
+  if (!draft || !decision || hasDecisionReview(db, projectId, draftId, decisionIndex)) return undefined;
+  const timestamp = now();
+  const tx = db.transaction(() => {
+    insertDecision(db, projectId, draft, decision);
+    db.prepare(`
+      INSERT INTO extraction_decision_reviews (id, project_id, draft_id, run_id, event_id, decision_index, status, reason, reviewed_at)
+      VALUES (?, ?, ?, ?, ?, ?, 'approved', '', ?)
+    `).run(id(), projectId, draft.id, draft.run_id, draft.event_id, decisionIndex, timestamp);
+    db.prepare("UPDATE projects SET updated_at = ? WHERE id = ?").run(timestamp, projectId);
+  });
+  tx();
+  return getDecisionReview(db, projectId);
+}
+
+export function dismissDecisionSuggestion(db: AppDb, projectId: string, draftId: string, decisionIndex: number, reason = "Dismissed from Decision Review."): DecisionReviewState | undefined {
+  const draft = getPendingDraftById(db, projectId, draftId);
+  if (!draft?.payload.decisions[decisionIndex] || hasDecisionReview(db, projectId, draftId, decisionIndex)) return undefined;
+  const timestamp = now();
+  db.prepare(`
+    INSERT INTO extraction_decision_reviews (id, project_id, draft_id, run_id, event_id, decision_index, status, reason, reviewed_at)
+    VALUES (?, ?, ?, ?, ?, ?, 'dismissed', ?, ?)
+  `).run(id(), projectId, draft.id, draft.run_id, draft.event_id, decisionIndex, reason, timestamp);
+  db.prepare("UPDATE projects SET updated_at = ? WHERE id = ?").run(timestamp, projectId);
+  return getDecisionReview(db, projectId);
+}
+
+function getPendingDraftById(db: AppDb, projectId: string, draftId: string) {
+  const row = db.prepare("SELECT * FROM extraction_drafts WHERE project_id = ? AND id = ? AND accepted_at IS NULL AND dismissed_at IS NULL").get(projectId, draftId);
+  return row ? toDraft(row as Record<string, unknown>) : undefined;
+}
+
+function hasDecisionReview(db: AppDb, projectId: string, draftId: string, decisionIndex: number) {
+  return Boolean(db.prepare("SELECT id FROM extraction_decision_reviews WHERE project_id = ? AND draft_id = ? AND decision_index = ?").get(projectId, draftId, decisionIndex));
+}
+
+function decisionIssue(decision: string, servedGoal = "", source = "") {
+  const text = `${servedGoal} ${decision} ${source}`.toLowerCase();
+  const words = text.match(/\b[a-z0-9][a-z0-9-]{3,}\b/g)?.filter((word) => !["decision", "because", "should", "project", "review", "using", "with", "from", "this", "that", "keep"].includes(word)) ?? [];
+  const top = words.slice(0, 3);
+  const title = servedGoal || top.map((word) => word[0].toUpperCase() + word.slice(1)).join(" ") || "General project rationale";
+  return { key: (top.join("-") || "general").slice(0, 80), title };
+}
+
 export function acceptExtraction(db: AppDb, projectId: string, runId: string, sections?: string[]) {
-  const draftRow = db.prepare("SELECT * FROM extraction_drafts WHERE project_id = ? AND run_id = ? AND accepted_at IS NULL").get(projectId, runId);
+  const draftRow = db.prepare("SELECT * FROM extraction_drafts WHERE project_id = ? AND run_id = ? AND accepted_at IS NULL AND dismissed_at IS NULL").get(projectId, runId);
   if (!draftRow) return undefined;
   const draft = toDraft(draftRow as Record<string, unknown>);
   const selected = new Set(sections ?? ["summary", "goals", "decisions", "concepts", "branches", "tasks", "driftWarnings"]);
@@ -592,7 +1070,9 @@ export function acceptExtraction(db: AppDb, projectId: string, runId: string, se
       const summary = selected.has("summary") && draft.payload.projectSummary ? draft.payload.projectSummary : project?.current_state_summary ?? "";
       db.prepare("UPDATE projects SET current_state_summary = ?, goals = ?, updated_at = ? WHERE id = ?").run(summary, json.stringify(goals), timestamp, projectId);
     }
-    if (selected.has("decisions")) draft.payload.decisions.forEach((item) => insertDecision(db, projectId, draft, item));
+    if (selected.has("decisions")) draft.payload.decisions.forEach((item, index) => {
+      if (!hasDecisionReview(db, projectId, draft.id, index)) insertDecision(db, projectId, draft, item);
+    });
     if (selected.has("concepts")) draft.payload.concepts.forEach((item) => insertConcept(db, projectId, draft, item));
     if (selected.has("branches")) draft.payload.branches.forEach((item) => insertBranch(db, projectId, draft, item));
     if (selected.has("tasks")) draft.payload.tasks.forEach((item) => insertTask(db, projectId, draft, item));
@@ -606,9 +1086,9 @@ export function acceptExtraction(db: AppDb, projectId: string, runId: string, se
 
 export function insertHealthReport(db: AppDb, report: ProjectHealthReport) {
   db.prepare(`
-    INSERT INTO project_health_reports (id, project_id, continuity_score, drift_score, unresolved_branch_count, stale_assumption_count, blocked_task_count, contradiction_count, summary, recommendations, timestamp)
-    VALUES (@id, @project_id, @continuity_score, @drift_score, @unresolved_branch_count, @stale_assumption_count, @blocked_task_count, @contradiction_count, @summary, @recommendations, @timestamp)
-  `).run({ ...report, recommendations: json.stringify(report.recommendations) });
+    INSERT INTO project_health_reports (id, project_id, continuity_score, drift_score, unresolved_branch_count, stale_assumption_count, blocked_task_count, contradiction_count, summary, recommendations, timestamp, health_model_version)
+    VALUES (@id, @project_id, @continuity_score, @drift_score, @unresolved_branch_count, @stale_assumption_count, @blocked_task_count, @contradiction_count, @summary, @recommendations, @timestamp, @health_model_version)
+  `).run({ ...report, recommendations: json.stringify(report.recommendations), health_model_version: report.health_model_version ?? currentHealthModelVersion });
   db.prepare("UPDATE projects SET health_score = ?, updated_at = ? WHERE id = ?").run(report.continuity_score, report.timestamp, report.project_id);
 }
 
@@ -775,7 +1255,7 @@ function toDrift(row: Record<string, unknown>): DriftWarning {
 }
 
 function toHealth(row: Record<string, unknown>): ProjectHealthReport {
-  return {
+  const report: ProjectHealthReport = {
     id: String(row.id),
     project_id: String(row.project_id),
     continuity_score: Number(row.continuity_score),
@@ -786,7 +1266,31 @@ function toHealth(row: Record<string, unknown>): ProjectHealthReport {
     contradiction_count: Number(row.contradiction_count),
     summary: String(row.summary),
     recommendations: json.parse(String(row.recommendations ?? "[]"), []),
-    timestamp: String(row.timestamp)
+    timestamp: String(row.timestamp),
+    health_model_version: row.health_model_version ? String(row.health_model_version) : undefined
+  };
+  return {
+    ...report,
+    health_interpretation: healthInterpretation(report),
+    drift_interpretation: driftExplanation(report.drift_score),
+    result_meaning: "Health summarizes accepted Continuity Layer memory. It helps you choose what to review next; it does not prove tests pass."
+  };
+}
+
+function toSourceMemory(row: Record<string, unknown>): SourceMemoryRecord {
+  return {
+    id: String(row.id),
+    project_id: String(row.project_id),
+    source_kind: String(row.source_kind) as SourceMemoryRecord["source_kind"],
+    title: String(row.title),
+    summary: String(row.summary),
+    source_paths: json.parse(String(row.source_paths ?? "[]"), []),
+    status: String(row.status) as SourceMemoryRecord["status"],
+    provenance_snapshot_id: row.provenance_snapshot_id ? String(row.provenance_snapshot_id) : undefined,
+    provenance_extraction_run_id: row.provenance_extraction_run_id ? String(row.provenance_extraction_run_id) : undefined,
+    created_at: String(row.created_at),
+    updated_at: String(row.updated_at),
+    ...archiveMeta(row)
   };
 }
 
@@ -798,6 +1302,8 @@ function toDraft(row: Record<string, unknown>): ExtractionDraft {
     event_id: String(row.event_id),
     payload: json.parse(String(row.payload), { decisions: [], concepts: [], branches: [], tasks: [], driftWarnings: [] }),
     accepted_at: row.accepted_at ? String(row.accepted_at) : undefined,
+    dismissed_at: row.dismissed_at ? String(row.dismissed_at) : undefined,
+    dismissed_reason: row.dismissed_reason ? String(row.dismissed_reason) : undefined,
     created_at: String(row.created_at)
   };
 }
@@ -844,6 +1350,21 @@ function toProjectSignal(row: Record<string, unknown>): ProjectSignal {
   };
 }
 
+function toValidationSummary(row: Record<string, unknown>): ProjectValidationSummary {
+  const summary: ProjectValidationSummary = {
+    id: String(row.id),
+    project_id: String(row.project_id),
+    status: String(row.status) as ProjectValidationSummary["status"],
+    primary_command: String(row.primary_command ?? ""),
+    detected_commands: json.parse(String(row.detected_commands ?? "[]"), []),
+    last_failure_summary: String(row.last_failure_summary ?? ""),
+    source: String(row.source ?? "detected-checks"),
+    updated_at: String(row.updated_at),
+    ...archiveMeta(row)
+  };
+  return { ...summary, validation_interpretation: validationExplanation(summary) };
+}
+
 function toWorkflowRun(row: Record<string, unknown>): WorkflowRun {
   return {
     id: String(row.id),
@@ -885,6 +1406,8 @@ function allSnapshots(db: AppDb, projectId: string) { return mapRows(db, "SELECT
 function allChecks(db: AppDb, projectId: string) { return mapRows(db, "SELECT * FROM project_checks WHERE project_id = ? ORDER BY check_type, confidence DESC, command", projectId, toProjectCheck); }
 function allSignals(db: AppDb, projectId: string) { return mapRows(db, "SELECT * FROM project_signals WHERE project_id = ? ORDER BY severity DESC, timestamp DESC", projectId, toProjectSignal); }
 function allWorkflowRuns(db: AppDb, projectId: string) { return mapRows(db, "SELECT * FROM workflow_runs WHERE project_id = ? ORDER BY created_at DESC", projectId, toWorkflowRun); }
+function allSourceMemory(db: AppDb, projectId: string) { return mapRows(db, "SELECT * FROM source_memory_records WHERE project_id = ? ORDER BY updated_at DESC", projectId, toSourceMemory); }
+function allValidationSummaries(db: AppDb, projectId: string) { return mapRows(db, "SELECT * FROM project_validation_summaries WHERE project_id = ? ORDER BY updated_at DESC", projectId, toValidationSummary); }
 
 function statusOf(item: ArchiveMeta): MemoryItem["status"] {
   return item.archived_at ? "archived" : "active";
@@ -904,6 +1427,8 @@ function snapshotMemory(item: FolderSnapshot) { return baseMemory(item, item.id,
 function checkMemory(item: ProjectCheck) { return baseMemory(item, item.id, "check", item.command, `${item.check_type} check`, item.source, item.last_seen); }
 function signalMemory(item: ProjectSignal) { return baseMemory(item, item.id, "signal", item.label, item.description, item.signal_type, item.timestamp); }
 function workflowMemory(item: WorkflowRun) { return baseMemory(item, item.id, "workflow", item.module_id, item.output.summary, item.status, item.updated_at); }
+function sourceMemoryItem(item: SourceMemoryRecord) { return baseMemory(item, item.id, "source", item.title, item.summary, `${item.source_kind} · ${item.source_paths.slice(0, 3).join(", ")}`, item.updated_at, item.provenance_snapshot_id ?? item.provenance_extraction_run_id); }
+function validationMemory(item: ProjectValidationSummary) { return baseMemory(item, item.id, "validation", `Validation ${item.status}`, item.validation_interpretation ?? validationExplanation(item), item.source, item.updated_at); }
 
 function sortMemory(a: MemoryItem, b: MemoryItem) {
   return b.timestamp.localeCompare(a.timestamp);

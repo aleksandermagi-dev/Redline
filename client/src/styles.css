@@ -209,6 +209,15 @@ h2 {
   font-size: 1.35rem;
 }
 
+.metric small {
+  color: #4d5648;
+  display: block;
+  font-size: 0.76rem;
+  line-height: 1.35;
+  margin-top: 0.35rem;
+  overflow-wrap: anywhere;
+}
+
 .intake,
 .onboardingPanel,
 .draftRail,
@@ -670,6 +679,34 @@ h2 {
   display: flex;
   gap: 0.75rem;
   justify-content: space-between;
+}
+
+.decisionReviewList {
+  margin-top: 1rem;
+}
+
+.decisionSuggestion {
+  border-top: 1px solid #ebe5d8;
+  margin-top: 0.9rem;
+  padding-top: 0.9rem;
+}
+
+.decisionSuggestion h4 {
+  margin: 0.6rem 0 0.35rem;
+}
+
+.decisionDetails {
+  display: grid !important;
+  gap: 0.75rem !important;
+  grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr));
+  justify-content: stretch !important;
+}
+
+.decisionDetails section {
+  background: #f7f3ff;
+  border: 1px solid #e1d4ff;
+  border-radius: 8px;
+  padding: 0.75rem;
 }
 
 li {

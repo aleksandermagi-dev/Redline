@@ -39,7 +39,8 @@ describe("heuristic adapter", () => {
       folderSnapshots: [],
       checks: [],
       signals: [],
-      workflowRuns: []
+      workflowRuns: [],
+      sourceMemory: []
     } satisfies ProjectOverview);
 
     expect(report.unresolved_branch_count).toBe(1);
@@ -47,5 +48,77 @@ describe("heuristic adapter", () => {
     expect(report.stale_assumption_count).toBe(1);
     expect(report.contradiction_count).toBe(1);
     expect(report.recommendations.length).toBeGreaterThan(0);
+  });
+
+  it("varies health scores based on project-specific evidence", async () => {
+    const adapter = new HeuristicAdapter();
+    const base = {
+      project: { id: "p1", name: "Demo", description: "", category: "software", status: "active", created_at: "", updated_at: "", goals: [], current_state_summary: "", health_score: 0, tags: [] },
+      events: [],
+      decisions: [],
+      concepts: [],
+      branches: [],
+      tasks: [],
+      driftWarnings: [],
+      pendingDrafts: [],
+      folderSnapshots: [],
+      checks: [],
+      signals: [],
+      workflowRuns: [],
+      sourceMemory: []
+    } satisfies ProjectOverview;
+
+    const thin = await adapter.generateHealthReport(base);
+    const tracked = await adapter.generateHealthReport({
+      ...base,
+      events: [{ id: "e1", project_id: "p1", event_type: "scan", summary: "Tracked project", source: "scan", timestamp: "", related_decision_ids: [], related_task_ids: [] }],
+      decisions: [{ id: "d1", project_id: "p1", decision: "Use validation", rationale: "", constraints: [], tradeoffs: [], alternatives_considered: [], failed_paths: [], served_goal: "", reversal_conditions: [], confidence: 0.8, source: "", timestamp: "" }],
+      folderSnapshots: [{ id: "s1", project_id: "p1", folder_path: "demo", source: "local-path", file_count: 1, tracked_extensions: [".md"], summary: "README", files: [], timestamp: "" }],
+      checks: [{ id: "c1", project_id: "p1", command: "npm test", check_type: "test", source: "package.json", confidence: 0.9, last_seen: "" }]
+    });
+
+    expect(tracked.continuity_score).toBeGreaterThan(thin.continuity_score);
+    expect(tracked.continuity_score).not.toBe(82);
+  });
+
+  it("does not treat README product framing as tasks, branches, or first-import drift", async () => {
+    const adapter = new HeuristicAdapter();
+    const draft = await adapter.extractProjectUpdate({
+      projectName: "Continuity Layer",
+      currentSummary: "",
+      goals: [],
+      note: [
+        "# Continuity Layer",
+        "Continuity Layer tracks not just what changed, but why it changed.",
+        "A local-first project continuity and coherence layer for long-running, evolving work.",
+        "Stop re-explaining your project to AI."
+      ].join("\n")
+    });
+
+    expect(draft.tasks).toHaveLength(0);
+    expect(draft.branches).toHaveLength(0);
+    expect(draft.driftWarnings.some((warning) => warning.drift_type === "direction-change")).toBe(false);
+  });
+
+  it("keeps generic drift separate from contradictions in health reports", async () => {
+    const adapter = new HeuristicAdapter();
+    const report = await adapter.generateHealthReport({
+      project: { id: "p1", name: "Demo", description: "", category: "software", status: "active", created_at: "", updated_at: "", goals: [], current_state_summary: "", health_score: 0, tags: [] },
+      events: [],
+      decisions: [],
+      concepts: [],
+      branches: [],
+      tasks: [],
+      driftWarnings: [{ id: "w1", project_id: "p1", drift_type: "direction-change", description: "Update language suggests the project direction changed.", severity: 2, evidence: ["pivot"], suggested_review: "", timestamp: "" }],
+      pendingDrafts: [],
+      folderSnapshots: [],
+      checks: [{ id: "c1", project_id: "p1", command: "npm test", check_type: "test", source: "package.json", confidence: 0.9, last_seen: "" }],
+      signals: [],
+      workflowRuns: [],
+      sourceMemory: []
+    } satisfies ProjectOverview);
+
+    expect(report.contradiction_count).toBe(0);
+    expect(report.drift_score).toBeGreaterThan(0);
   });
 });

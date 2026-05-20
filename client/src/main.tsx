@@ -1,17 +1,20 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
-import type { BenchmarkProfile, ContinuityPacket, ExtractionDraft, MemoryItem, MemoryRecordType, Project, ProjectCandidate, ProjectDiscoveryScanResult, ProjectDiscoveryWarning, ProjectImportResult, ProjectMemory, ProjectOverview, WorkflowAuditLane, WorkflowAuditPreset, WorkflowModuleDefinition, WorkflowRun } from "../../shared/types";
+import type { BenchmarkProfile, ContinuityPacket, DecisionReviewState, DecisionReviewSuggestion, ExtractionDraft, MemoryItem, MemoryRecordType, MemoryRepairPreview, MemoryRepairResult, Project, ProjectCandidate, ProjectCheck, ProjectDiscoveryScanResult, ProjectDiscoveryWarning, ProjectImportResult, ProjectMemory, ProjectOverview, ProjectValidationSummary, WorkflowAuditLane, WorkflowAuditPreset, WorkflowModuleDefinition, WorkflowRun } from "../../shared/types";
+import { continuityExplanation, driftExplanation, validationExplanation, workflowEvidenceMeaning } from "../../shared/readability";
 import { api, chooseNativeProjectFolder, isTauriRuntime } from "./dataClient";
 import { browserFileToPayload, prepareBrowserFolderPayload, selectedFolderName } from "./filePayload";
 import "./styles.css";
 
-const tabs = ["Overview", "Memory", "Project Health", "Workflows", "Timeline / History", "Decisions / Why", "Branches", "Tasks", "Drift / Contradictions", "Connected Ideas", "Reports", "Settings / Integrations"];
+const tabs = ["Overview", "Decision Review", "Validation", "Memory", "Project Health", "Workflows", "Timeline / History", "Decisions / Why", "Branches", "Tasks", "Drift / Contradictions", "Reports", "Local Access"];
 
 function App() {
   const [projects, setProjects] = useState<Project[]>([]);
   const [selectedId, setSelectedId] = useState<string>("");
+  const selectedIdRef = useRef("");
   const [overview, setOverview] = useState<ProjectOverview | null>(null);
   const [memory, setMemory] = useState<ProjectMemory | null>(null);
+  const [decisionReview, setDecisionReview] = useState<DecisionReviewState | null>(null);
   const [activeTab, setActiveTab] = useState(tabs[0]);
   const [newProject, setNewProject] = useState({ name: "", description: "", category: "software" });
   const [note, setNote] = useState("");
@@ -31,28 +34,76 @@ function App() {
   const [workflowStatus, setWorkflowStatus] = useState("Choose a workflow and provide context. Continuity Layer will create reviewed guidance; it will not change project files.");
   const [workflowRunning, setWorkflowRunning] = useState(false);
   const [memoryStatusFilter, setMemoryStatusFilter] = useState<"active" | "archived" | "all">("active");
-  const [memoryTypeFilter, setMemoryTypeFilter] = useState<"all" | MemoryRecordType>("all");
+  const [memoryTypeFilter, setMemoryTypeFilter] = useState<"all" | MemoryRecordType | "draft">("all");
   const [memorySearch, setMemorySearch] = useState("");
+  const [memoryRepairPreview, setMemoryRepairPreview] = useState<MemoryRepairPreview | null>(null);
+  const [memoryQaStatus, setMemoryQaStatus] = useState("Run Continuity QA to check for noisy memory, stale summaries, duplicate source records, and repair options.");
   const [reportPreview, setReportPreview] = useState<{ title: string; content: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
-  async function refreshProjects(selectId?: string) {
+  function clearProjectTransientState() {
+    setError("");
+    setReportPreview(null);
+    setMemoryRepairPreview(null);
+    setMemoryQaStatus("Run Continuity QA to check for noisy memory, stale summaries, duplicate source records, and repair options.");
+  }
+
+  function setCurrentSelectedId(projectId: string) {
+    selectedIdRef.current = projectId;
+    setSelectedId(projectId);
+  }
+
+  function selectProject(projectId: string, availableProjects = projects) {
+    if (!availableProjects.some((project) => project.id === projectId)) return;
+    clearProjectTransientState();
+    setCurrentSelectedId(projectId);
+  }
+
+  async function refreshProjects(selectId?: string, options: { forceSelect?: boolean } = {}) {
     const items = await api<Project[]>("/api/projects");
     setProjects(items);
-    const nextId = selectId ?? selectedId ?? items[0]?.id ?? "";
-    if (nextId) setSelectedId(nextId);
-    else setSelectedId("");
+    const currentId = selectedIdRef.current;
+    const currentStillExists = Boolean(currentId && items.some((project) => project.id === currentId));
+    const requestedStillExists = Boolean(selectId && items.some((project) => project.id === selectId));
+    const requestedId = requestedStillExists ? selectId! : "";
+    const nextId = options.forceSelect && requestedStillExists
+      ? requestedId
+      : currentStillExists
+        ? currentId
+        : requestedStillExists
+          ? requestedId
+          : items[0]?.id ?? "";
+    if (nextId !== currentId) clearProjectTransientState();
+    setCurrentSelectedId(nextId ?? "");
   }
 
   async function refreshOverview(id = selectedId) {
     if (!id) {
       setOverview(null);
       setMemory(null);
+      setDecisionReview(null);
       return;
     }
-    setOverview(await api<ProjectOverview>(`/api/projects/${id}/overview`));
-    setMemory(await api<ProjectMemory>(`/api/projects/${id}/memory`));
+    try {
+      const [nextOverview, nextMemory, nextDecisionReview] = await Promise.all([
+        api<ProjectOverview>(`/api/projects/${id}/overview`),
+        api<ProjectMemory>(`/api/projects/${id}/memory`),
+        api<DecisionReviewState>(`/api/projects/${id}/decision-review`)
+      ]);
+      if (selectedIdRef.current !== id) return;
+      setOverview(nextOverview);
+      setMemory(nextMemory);
+      setDecisionReview(nextDecisionReview);
+    } catch (err) {
+      if (selectedIdRef.current === id) {
+        setOverview(null);
+        setMemory(null);
+        setDecisionReview(null);
+        await refreshProjects();
+      }
+      throw err;
+    }
   }
 
   useEffect(() => {
@@ -72,8 +123,7 @@ function App() {
     setError("");
     try {
       const project = await api<Project>("/api/projects", { method: "POST", body: JSON.stringify({ ...newProject, tags: ["demo"] }) });
-      await refreshProjects(project.id);
-      setSelectedId(project.id);
+      await refreshProjects(project.id, { forceSelect: true });
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not create project");
     } finally {
@@ -92,9 +142,14 @@ function App() {
       const items = await api<Project[]>("/api/projects");
       setProjects(items);
       const nextId = items[0]?.id ?? "";
-      setSelectedId(nextId);
-      if (!nextId) setOverview(null);
-      if (!nextId) setMemory(null);
+      if (nextId) selectProject(nextId, items);
+      else {
+        setCurrentSelectedId("");
+        setOverview(null);
+        setMemory(null);
+        setDecisionReview(null);
+        clearProjectTransientState();
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not delete project");
     } finally {
@@ -133,6 +188,40 @@ function App() {
     }
   }
 
+  async function approveDecisionSuggestion(suggestion: DecisionReviewSuggestion) {
+    if (!overview) return;
+    setBusy(true);
+    setError("");
+    try {
+      const next = await api<DecisionReviewState>(`/api/projects/${overview.project.id}/decision-review/${suggestion.draft_id}/${suggestion.decision_index}/approve`, { method: "POST", body: JSON.stringify({}) });
+      setDecisionReview(next);
+      await refreshOverview(overview.project.id);
+      await refreshProjects(overview.project.id);
+      setActiveTab("Decisions / Why");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not approve decision");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function dismissDecisionSuggestion(suggestion: DecisionReviewSuggestion) {
+    if (!overview) return;
+    const reason = window.prompt("Why should this not become project rationale?", "Not an actual project decision.");
+    if (reason === null) return;
+    setBusy(true);
+    setError("");
+    try {
+      const next = await api<DecisionReviewState>(`/api/projects/${overview.project.id}/decision-review/${suggestion.draft_id}/${suggestion.decision_index}/dismiss`, { method: "POST", body: JSON.stringify({ reason }) });
+      setDecisionReview(next);
+      await refreshOverview(overview.project.id);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not dismiss decision");
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function generateHealth() {
     if (!overview) return;
     setBusy(true);
@@ -166,8 +255,7 @@ function App() {
           text: payloadFile.text
         })
       });
-      await refreshProjects(result.project.id);
-      setSelectedId(result.project.id);
+      await refreshProjects(result.project.id, { forceSelect: true });
       setActiveTab("Project Health");
       setScanStatus(`Created ${result.project.name} from ${file.name}. I found enough context to start tracking it; review the draft before saving any suggested memory.`);
     } catch (err) {
@@ -256,8 +344,7 @@ function App() {
     setScanStatus(`Tracking ${candidate.name}. I am creating the project shell, saving the folder snapshot, and preparing a review draft.`);
     try {
       const result = await api<ProjectImportResult>("/api/project-discovery/track", { method: "POST", body: JSON.stringify({ candidate }) });
-      await refreshProjects(result.project.id);
-      setSelectedId(result.project.id);
+      await refreshProjects(result.project.id, { forceSelect: true });
       setActiveTab("Project Health");
       setScanStatus(`${result.project.name} is now tracked. I saved the snapshot and detected checks; review the draft before accepting suggested memory.`);
     } catch (err) {
@@ -286,7 +373,7 @@ function App() {
       await api(`/api/projects/${overview.project.id}/folder-snapshots`, { method: "POST", body: JSON.stringify({ folderPath }) });
       await refreshOverview(overview.project.id);
       await refreshProjects(overview.project.id);
-      setActiveTab("Settings / Integrations");
+      setActiveTab("Local Access");
       setFolderSelectionStatus(`Scanned ${folderPath.trim()}. I saved the snapshot and created a draft you can review before accepting.`);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not scan folder");
@@ -385,6 +472,92 @@ function App() {
     }
   }
 
+  async function acceptSourceMemory(item: MemoryItem) {
+    if (!overview || item.type !== "source") return;
+    setBusy(true);
+    setError("");
+    try {
+      const next = await api<ProjectMemory>(`/api/projects/${overview.project.id}/memory/source/${item.id}/accept`, { method: "POST", body: JSON.stringify({}) });
+      setMemory(next);
+      await refreshOverview(overview.project.id);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not accept source memory");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function dismissDraft(item: MemoryItem) {
+    if (!overview || item.type !== "draft") return;
+    setBusy(true);
+    setError("");
+    try {
+      const next = await api<ProjectMemory>(`/api/projects/${overview.project.id}/drafts/${item.id}/dismiss`, { method: "POST", body: JSON.stringify({ reason: "Dismissed from Memory tab." }) });
+      setMemory(next);
+      await refreshOverview(overview.project.id);
+      setMemoryQaStatus("Draft dismissed. It is preserved in archived memory and removed from active review pressure.");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not dismiss draft");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function runContinuityQa() {
+    if (!overview) return;
+    setBusy(true);
+    setError("");
+    setMemoryQaStatus("Running Continuity QA. I am checking memory quality and preparing a repair preview.");
+    try {
+      await api<WorkflowRun>(`/api/projects/${overview.project.id}/workflows/continuity-qa/run`, { method: "POST", body: JSON.stringify({}) });
+      const preview = await api<MemoryRepairPreview>(`/api/projects/${overview.project.id}/memory/repair-preview`);
+      setMemoryRepairPreview(preview);
+      await refreshOverview(overview.project.id);
+      setActiveTab("Memory");
+      setMemoryQaStatus(preview.actions.length ? `Continuity QA found ${preview.actions.length} possible repair action${preview.actions.length === 1 ? "" : "s"}. Review them before applying.` : "Continuity QA did not find obvious memory flood repairs.");
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "Could not run Continuity QA";
+      setError(message);
+      setMemoryQaStatus(`${message} No project files were changed.`);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function applyMemoryRepair() {
+    if (!overview || !memoryRepairPreview?.actions.length) return;
+    const confirmed = window.confirm(`Apply ${memoryRepairPreview.actions.length} Continuity Layer memory repair action${memoryRepairPreview.actions.length === 1 ? "" : "s"}? This will not touch source files.`);
+    if (!confirmed) return;
+    setBusy(true);
+    setError("");
+    try {
+      const result = await api<MemoryRepairResult>(`/api/projects/${overview.project.id}/memory/repair-apply`, { method: "POST", body: JSON.stringify({}) });
+      setMemory(result.memory);
+      setMemoryRepairPreview(null);
+      await refreshOverview(overview.project.id);
+      await refreshProjects(overview.project.id);
+      setMemoryQaStatus(`Applied ${result.applied_actions.length} memory repair action${result.applied_actions.length === 1 ? "" : "s"}. Archived/dismissed records are preserved in history.`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not apply memory repair");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function refreshValidation() {
+    if (!overview) return;
+    setBusy(true);
+    setError("");
+    try {
+      await api<ProjectValidationSummary>(`/api/projects/${overview.project.id}/validation/refresh`, { method: "POST", body: JSON.stringify({}) });
+      await refreshOverview(overview.project.id);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not refresh validation");
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function showReport(title: string, path: string) {
     setBusy(true);
     setError("");
@@ -416,7 +589,7 @@ function App() {
       await api(`/api/projects/${overview.project.id}/folder-snapshots`, { method: "POST", body: JSON.stringify({ folderName, files: prepared.files }) });
       await refreshOverview(overview.project.id);
       await refreshProjects(overview.project.id);
-      setActiveTab("Settings / Integrations");
+      setActiveTab("Local Access");
       setFolderSelectionStatus(`Imported ${prepared.files.length} prioritized file${prepared.files.length === 1 ? "" : "s"} from ${folderName}. ${prepared.skippedCount ? `${prepared.skippedCount} file${prepared.skippedCount === 1 ? "" : "s"} skipped or capped. ` : ""}I created a draft for review before saving suggested memory.`);
     } catch (err) {
       const message = err instanceof Error ? err.message : "Could not import selected folder";
@@ -448,9 +621,9 @@ function App() {
         </section>
         <nav className="projectList" aria-label="Projects">
           {projects.map((project) => (
-            <button className={project.id === selectedId ? "selected" : ""} key={project.id} onClick={() => setSelectedId(project.id)}>
+            <button className={project.id === selectedId ? "selected" : ""} key={project.id} onClick={() => selectProject(project.id)}>
               <strong>{project.name}</strong>
-              <span>{project.status} · health {project.health_score || "new"}</span>
+              <span>{project.status} · health {project.health_score || "refresh needed"}</span>
             </button>
           ))}
         </nav>
@@ -520,7 +693,7 @@ function App() {
           </section>
           {scanWarnings.length > 0 && (
             <div className="scanWarnings">
-              {scanWarnings.map((warning) => <p key={`${warning.code}-${warning.message}`} className={warning.severity === "warning" ? "scanWarning strong" : "scanWarning"}>{warning.message}</p>)}
+              {scanWarnings.map((warning) => <p key={`${warning.code}-${warning.message}`} className={warning.severity === "warning" ? "scanWarning strong" : "scanWarning"}>{warning.warning_explanation ?? warning.message}</p>)}
             </div>
           )}
           {candidates.length > 0 && (
@@ -582,7 +755,11 @@ function App() {
               tab={activeTab}
               overview={overview}
               memory={memory}
+              decisionReview={decisionReview}
+              onApproveDecision={approveDecisionSuggestion}
+              onDismissDecision={dismissDecisionSuggestion}
               onGenerateHealth={generateHealth}
+              onRefreshValidation={refreshValidation}
               onScanLocalPath={scanLocalPath}
               onUploadBrowserFolder={uploadBrowserFolder}
               folderPath={folderPath}
@@ -606,6 +783,12 @@ function App() {
               onRejectWorkflow={rejectWorkflow}
               onArchiveMemory={archiveMemory}
               onRestoreMemory={restoreMemory}
+              onAcceptSourceMemory={acceptSourceMemory}
+              onDismissDraft={dismissDraft}
+              onRunContinuityQa={runContinuityQa}
+              onApplyMemoryRepair={applyMemoryRepair}
+              memoryRepairPreview={memoryRepairPreview}
+              memoryQaStatus={memoryQaStatus}
               memoryStatusFilter={memoryStatusFilter}
               setMemoryStatusFilter={setMemoryStatusFilter}
               memoryTypeFilter={memoryTypeFilter}
@@ -623,8 +806,8 @@ function App() {
   );
 }
 
-function Metric({ label, value }: { label: string; value: number }) {
-  return <div className="metric"><span>{label}</span><strong>{value}</strong></div>;
+function Metric({ label, value, hint }: { label: string; value: number; hint?: string }) {
+  return <div className="metric"><span>{label}</span><strong>{value}</strong>{hint && <small>{hint}</small>}</div>;
 }
 
 function DraftCard({ draft, onAccept, busy }: { draft: ExtractionDraft; onAccept: () => void; busy: boolean }) {
@@ -687,7 +870,11 @@ function TabContent({
   tab,
   overview,
   memory,
+  decisionReview,
+  onApproveDecision,
+  onDismissDecision,
   onGenerateHealth,
+  onRefreshValidation,
   onScanLocalPath,
   onUploadBrowserFolder,
   folderPath,
@@ -711,6 +898,12 @@ function TabContent({
   onRejectWorkflow,
   onArchiveMemory,
   onRestoreMemory,
+  onAcceptSourceMemory,
+  onDismissDraft,
+  onRunContinuityQa,
+  onApplyMemoryRepair,
+  memoryRepairPreview,
+  memoryQaStatus,
   memoryStatusFilter,
   setMemoryStatusFilter,
   memoryTypeFilter,
@@ -724,7 +917,11 @@ function TabContent({
   tab: string;
   overview: ProjectOverview;
   memory: ProjectMemory | null;
+  decisionReview: DecisionReviewState | null;
+  onApproveDecision: (suggestion: DecisionReviewSuggestion) => void;
+  onDismissDecision: (suggestion: DecisionReviewSuggestion) => void;
   onGenerateHealth: () => void;
+  onRefreshValidation: () => void;
   onScanLocalPath: () => void;
   onUploadBrowserFolder: (files: FileList | null) => void;
   folderPath: string;
@@ -748,10 +945,16 @@ function TabContent({
   onRejectWorkflow: (run: WorkflowRun) => void;
   onArchiveMemory: (item: MemoryItem) => void;
   onRestoreMemory: (item: MemoryItem) => void;
+  onAcceptSourceMemory: (item: MemoryItem) => void;
+  onDismissDraft: (item: MemoryItem) => void;
+  onRunContinuityQa: () => void;
+  onApplyMemoryRepair: () => void;
+  memoryRepairPreview: MemoryRepairPreview | null;
+  memoryQaStatus: string;
   memoryStatusFilter: "active" | "archived" | "all";
   setMemoryStatusFilter: (value: "active" | "archived" | "all") => void;
-  memoryTypeFilter: "all" | MemoryRecordType;
-  setMemoryTypeFilter: (value: "all" | MemoryRecordType) => void;
+  memoryTypeFilter: "all" | MemoryRecordType | "draft";
+  setMemoryTypeFilter: (value: "all" | MemoryRecordType | "draft") => void;
   memorySearch: string;
   setMemorySearch: (value: string) => void;
   reportPreview: { title: string; content: string } | null;
@@ -767,6 +970,12 @@ function TabContent({
       <List items={overview.events.slice(0, 4).map((event) => event.summary)} empty="No updates yet." />
     </Panel>;
   }
+  if (tab === "Decision Review") {
+    return <DecisionReviewPanel review={decisionReview} onApprove={onApproveDecision} onDismiss={onDismissDecision} busy={busy} />;
+  }
+  if (tab === "Validation") {
+    return <ValidationPanel overview={overview} onRefreshValidation={onRefreshValidation} busy={busy} />;
+  }
   if (tab === "Memory") {
     return <MemoryPanel
       memory={memory}
@@ -778,26 +987,36 @@ function TabContent({
       setSearch={setMemorySearch}
       onArchive={onArchiveMemory}
       onRestore={onRestoreMemory}
+      onAcceptSource={onAcceptSourceMemory}
+      onDismissDraft={onDismissDraft}
+      onRunContinuityQa={onRunContinuityQa}
+      onApplyMemoryRepair={onApplyMemoryRepair}
+      repairPreview={memoryRepairPreview}
+      qaStatus={memoryQaStatus}
       busy={busy}
     />;
   }
   if (tab === "Project Health") {
     const report = overview.latestHealthReport;
+    const healthIsStale = Boolean(report && report.health_model_version !== "health-v2");
     return <Panel title="Project Health" action={<button onClick={onGenerateHealth} disabled={busy}>Generate health report</button>}>
       {report ? (
         <>
+          {healthIsStale && <p className="scanWarning strong">Refresh needed: this score was made with an older model. Treat it as a hint, not current truth, until you generate a fresh report.</p>}
           <div className="scoreGrid">
-            <Metric label="Continuity" value={report.continuity_score} />
-            <Metric label="Drift" value={report.drift_score} />
-            <Metric label="Blocked" value={report.blocked_task_count} />
-            <Metric label="Contradictions" value={report.contradiction_count} />
+            <Metric label="Continuity" value={report.continuity_score} hint={report.health_interpretation ?? continuityExplanation(report.continuity_score)} />
+            <Metric label="Drift" value={report.drift_score} hint={report.drift_interpretation ?? driftExplanation(report.drift_score)} />
+            <Metric label="Blocked" value={report.blocked_task_count} hint={report.blocked_task_count ? "Blocked tasks are work items that cannot move until something is resolved." : "No blocked tasks are currently recorded."} />
+            <Metric label="Contradictions" value={report.contradiction_count} hint={report.contradiction_count ? "These are accepted warnings that explicitly mention conflict, contradiction, or divergence. Ordinary drift is shown in the Drift score." : "No accepted conflict or contradiction warnings are currently recorded. Ordinary drift is shown in the Drift score."} />
           </div>
+          <p className="helperText">Generated {new Date(report.timestamp).toLocaleString()} · model {report.health_model_version || "legacy"}</p>
+          <p className="helperText">{report.result_meaning ?? "Health is a review guide based on accepted memory. It does not prove tests pass."}</p>
           <p>{report.summary}</p>
           <List items={report.recommendations} empty="No recommendations." />
         </>
       ) : <p>No health report generated yet.</p>}
-      <h4>Detected Checks</h4>
-      <RecordList items={overview.checks.map((item) => ({ title: item.command, meta: `${item.check_type} · confidence ${Math.round(item.confidence * 100)}%`, body: `Source: ${item.source}` }))} />
+      <h4>Validation Summary</h4>
+      {overview.validationSummary ? <RecordList items={[{ title: overview.validationSummary.status, meta: overview.validationSummary.primary_command || "No primary command", body: overview.validationSummary.validation_interpretation ?? validationExplanation(overview.validationSummary) }]} /> : <p className="muted">No validation summary yet.</p>}
       <h4>Project Signals</h4>
       <RecordList items={overview.signals.map((item) => ({ title: item.label, meta: `${item.signal_type} · severity ${item.severity}`, body: item.description }))} />
     </Panel>;
@@ -883,6 +1102,7 @@ function TabContent({
                     {finding.audit_memory_status && <span>{finding.audit_memory_status}</span>}
                     {finding.already_covered_by?.length ? <span>covered: {finding.already_covered_by.join(", ")}</span> : null}
                   </div>
+                  <p className="helperText">{finding.result_meaning ?? workflowEvidenceMeaning(finding)}</p>
                   <p>{finding.description}</p>
                   <p><strong>Verify:</strong> {finding.suggested_verification ?? "Run relevant project checks."}</p>
                   <p><strong>Recommendation:</strong> {finding.recommendation}</p>
@@ -902,11 +1122,13 @@ function TabContent({
     </Panel>;
   }
   if (tab === "Timeline / History") return <Panel title="Timeline / History"><RecordList items={overview.events.map((event) => ({ title: event.summary, meta: event.timestamp, body: event.source }))} /></Panel>;
-  if (tab === "Decisions / Why") return <Panel title="Decisions / Why"><RecordList items={overview.decisions.map((item) => ({ title: item.decision, meta: `confidence ${item.confidence}`, body: item.rationale }))} /></Panel>;
+  if (tab === "Decisions / Why") return <Panel title="Decisions / Why Memory">
+    <p className="helperText">These are approved why-layer decisions. Use Decision Review to approve or dismiss new suggestions one at a time.</p>
+    <RecordList items={overview.decisions.map((item) => ({ title: item.decision, meta: `confidence ${item.confidence}`, body: item.rationale }))} />
+  </Panel>;
   if (tab === "Branches") return <Panel title="Branches"><RecordList items={overview.branches.map((item) => ({ title: item.branch_name, meta: item.status, body: item.current_summary }))} /></Panel>;
   if (tab === "Tasks") return <Panel title="Tasks"><RecordList items={overview.tasks.map((item) => ({ title: item.task, meta: `${item.status} · priority ${item.priority}`, body: item.rationale || item.blocker_reason }))} /></Panel>;
   if (tab === "Drift / Contradictions") return <Panel title="Drift / Contradictions"><RecordList items={overview.driftWarnings.map((item) => ({ title: item.drift_type, meta: `severity ${item.severity}`, body: `${item.description} ${item.suggested_review}` }))} /></Panel>;
-  if (tab === "Connected Ideas") return <Panel title="Connected Ideas"><RecordList items={overview.concepts.map((item) => ({ title: item.concept_name, meta: `weight ${item.weight}`, body: item.description }))} /><p className="muted">Cross-project linking is prepared but disabled in v1 unless explicitly approved later.</p></Panel>;
   if (tab === "Reports") return <Panel title="Reports">
     <p className="helperText">Choose a report or packet. I will generate a preview here so you can inspect it before sharing or copying anything.</p>
     <div className="exportActions">
@@ -919,7 +1141,7 @@ function TabContent({
     </div>
     {reportPreview ? <section className="reportPreview"><h4>{reportPreview.title}</h4><pre className="patchPreview">{reportPreview.content}</pre></section> : <p className="muted">Nothing generated yet. Pick one button above and the preview will appear here.</p>}
   </Panel>;
-  return <Panel title="Settings / Integrations">
+  return <Panel title="Local Project Access">
     <section className="folderConnect">
       <div>
         <h4>Local Folder</h4>
@@ -952,11 +1174,50 @@ function TabContent({
         body: `${item.summary} Extensions: ${item.tracked_extensions.join(", ") || "none"}`
       }))} />
     </section>
-    <div className="integrationGrid">
-      {["GitHub", "Local folders", "Markdown notes", "Google Docs", "Discord exports", "ChatGPT exports", "Email", "Calendar", "Notion", "Trello", "Obsidian"].map((item) => <span key={item}>{item}</span>)}
-    </div>
-    <p className="muted">Integration extension points are reserved for later builds.</p>
+    <p className="muted">Future integrations will be added carefully after the local project flow stays stable.</p>
   </Panel>;
+}
+
+function ValidationPanel({ overview, onRefreshValidation, busy }: { overview: ProjectOverview; onRefreshValidation: () => void; busy: boolean }) {
+  const summary = overview.validationSummary;
+  const groups = groupChecks(overview.checks);
+  return <Panel title="Validation" action={<button onClick={onRefreshValidation} disabled={busy}>Refresh validation</button>}>
+    <p className="helperText">Validation memory is consolidated here so repeated checks do not flood project memory. Commands are recommended only; Continuity Layer does not run them automatically.</p>
+    <div className="scoreGrid">
+      <Metric label="Status" value={statusScore(summary?.status)} />
+      <Metric label="Checks" value={overview.checks.length} />
+      <Metric label="Tests" value={groups.test.length} />
+      <Metric label="Validation" value={groups.validation.length} />
+    </div>
+    <section className="recordList">
+      <article>
+        <div><strong>{summary?.status ?? "unknown"}</strong><span>{summary?.updated_at ? new Date(summary.updated_at).toLocaleString() : "not refreshed"}</span></div>
+        <p>{summary?.validation_interpretation ?? validationExplanation(summary)}</p>
+        <p>{summary?.primary_command ? `Recommended next command: ${summary.primary_command}` : "No primary verification command detected yet."}</p>
+        {summary?.last_failure_summary && <p><strong>Last issue:</strong> {summary.last_failure_summary}</p>}
+      </article>
+    </section>
+    {(["validation", "test", "build", "lint", "typecheck", "run", "unknown"] as ProjectCheck["check_type"][]).map((type) => (
+      <section key={type}>
+        <h4>{type}</h4>
+        <RecordList items={groups[type].map((item) => ({ title: item.command, meta: `${Math.round(item.confidence * 100)}% confidence`, body: `Source: ${item.source}` }))} />
+      </section>
+    ))}
+  </Panel>;
+}
+
+function statusScore(status: ProjectValidationSummary["status"] | undefined) {
+  if (status === "passing") return 100;
+  if (status === "failing") return 0;
+  if (status === "stale") return 45;
+  if (status === "needs-setup") return 25;
+  return 50;
+}
+
+function groupChecks(checks: ProjectCheck[]) {
+  const groups: Record<ProjectCheck["check_type"], ProjectCheck[]> = { test: [], build: [], lint: [], typecheck: [], validation: [], run: [], unknown: [] };
+  checks.forEach((check) => groups[check.check_type].push(check));
+  return groups;
 }
 
 function Panel({ title, action, children }: { title: string; action?: React.ReactNode; children: React.ReactNode }) {
@@ -978,6 +1239,79 @@ function RecordList({ items }: { items: { title: string; meta: string; body: str
   ))}</div>;
 }
 
+function DecisionReviewPanel({
+  review,
+  onApprove,
+  onDismiss,
+  busy
+}: {
+  review: DecisionReviewState | null;
+  onApprove: (suggestion: DecisionReviewSuggestion) => void;
+  onDismiss: (suggestion: DecisionReviewSuggestion) => void;
+  busy: boolean;
+}) {
+  return <Panel title="Decision Review">
+    <p className="helperText">This is where Continuity Layer learns why. Approving a decision saves the rationale, tradeoffs, and reversal conditions. Dismissing teaches it not to treat that suggestion as project memory.</p>
+    <div className="memoryStats">
+      <Metric label="Accepted" value={review?.accepted_decision_count ?? 0} />
+      <Metric label="Pending" value={review?.pending_decision_count ?? 0} />
+      <Metric label="Dismissed" value={review?.dismissed_decision_count ?? 0} />
+      <Metric label="Issues" value={review?.groups.length ?? 0} />
+    </div>
+    {!review ? <p className="muted">Select a project to review decision suggestions.</p> : null}
+    {review && !review.groups.length ? <p className="muted">No pending decision suggestions. Add an update or scan a project to create reviewable why-layer drafts.</p> : null}
+    <div className="recordList decisionReviewList">
+      {review?.groups.map((group) => (
+        <article key={group.issue_key} className="decisionGroup">
+          <div>
+            <strong>{group.issue_title}</strong>
+            <span>{group.suggestions.length} suggestion{group.suggestions.length === 1 ? "" : "s"}</span>
+          </div>
+          {group.suggestions.map((suggestion) => (
+            <section key={`${suggestion.draft_id}-${suggestion.decision_index}`} className="decisionSuggestion">
+              <div className="memoryMeta">
+                <span>{suggestion.source}</span>
+                <span>draft {suggestion.draft_id.slice(0, 8)}</span>
+                <span>{new Date(suggestion.created_at).toLocaleString()}</span>
+                <span>confidence {suggestion.decision.confidence}</span>
+              </div>
+              <h4>{suggestion.decision.decision}</h4>
+              <p>{suggestion.decision.rationale || "No rationale captured."}</p>
+              {suggestion.decision.served_goal && <p><strong>Served goal:</strong> {suggestion.decision.served_goal}</p>}
+              <div className="decisionDetails">
+                <section>
+                  <strong>Constraints</strong>
+                  <List items={suggestion.decision.constraints ?? []} empty="No constraints captured." />
+                </section>
+                <section>
+                  <strong>Tradeoffs</strong>
+                  <List items={suggestion.decision.tradeoffs ?? []} empty="No tradeoffs captured." />
+                </section>
+                <section>
+                  <strong>Alternatives</strong>
+                  <List items={suggestion.decision.alternatives_considered ?? []} empty="No alternatives captured." />
+                </section>
+                <section>
+                  <strong>Failed paths</strong>
+                  <List items={suggestion.decision.failed_paths ?? []} empty="No failed paths captured." />
+                </section>
+                <section>
+                  <strong>Reversal conditions</strong>
+                  <List items={suggestion.decision.reversal_conditions ?? []} empty="No reversal conditions captured." />
+                </section>
+              </div>
+              <div className="workflowActions">
+                <button onClick={() => onApprove(suggestion)} disabled={busy}>Approve decision</button>
+                <button className="secondaryButton" onClick={() => onDismiss(suggestion)} disabled={busy}>Dismiss decision</button>
+              </div>
+            </section>
+          ))}
+        </article>
+      ))}
+    </div>
+  </Panel>;
+}
+
 function MemoryPanel({
   memory,
   statusFilter,
@@ -988,20 +1322,32 @@ function MemoryPanel({
   setSearch,
   onArchive,
   onRestore,
+  onAcceptSource,
+  onDismissDraft,
+  onRunContinuityQa,
+  onApplyMemoryRepair,
+  repairPreview,
+  qaStatus,
   busy
 }: {
   memory: ProjectMemory | null;
   statusFilter: "active" | "archived" | "all";
   setStatusFilter: (value: "active" | "archived" | "all") => void;
-  typeFilter: "all" | MemoryRecordType;
-  setTypeFilter: (value: "all" | MemoryRecordType) => void;
+  typeFilter: "all" | MemoryRecordType | "draft";
+  setTypeFilter: (value: "all" | MemoryRecordType | "draft") => void;
   search: string;
   setSearch: (value: string) => void;
   onArchive: (item: MemoryItem) => void;
   onRestore: (item: MemoryItem) => void;
+  onAcceptSource: (item: MemoryItem) => void;
+  onDismissDraft: (item: MemoryItem) => void;
+  onRunContinuityQa: () => void;
+  onApplyMemoryRepair: () => void;
+  repairPreview: MemoryRepairPreview | null;
+  qaStatus: string;
   busy: boolean;
 }) {
-  const types: Array<"all" | MemoryRecordType> = ["all", "event", "decision", "concept", "branch", "task", "drift", "snapshot", "check", "signal", "workflow"];
+  const types: Array<"all" | MemoryRecordType | "draft"> = ["all", "draft", "event", "decision", "concept", "branch", "task", "drift", "snapshot", "check", "signal", "workflow", "source"];
   const searchText = search.trim().toLowerCase();
   const matches = (item: MemoryItem) => {
     if (typeFilter !== "all" && item.type !== typeFilter) return false;
@@ -1010,14 +1356,34 @@ function MemoryPanel({
       .filter(Boolean)
       .some((value) => String(value).toLowerCase().includes(searchText));
   };
-  const active = (memory?.active ?? []).filter(matches);
-  const pending = (memory?.pending ?? []).filter(matches);
-  const archived = (memory?.archived ?? []).filter(matches);
+  const core = (memory?.groups?.core ?? memory?.active ?? []).filter(matches);
+  const source = (memory?.groups?.source ?? []).filter(matches);
+  const operational = (memory?.groups?.operational ?? []).filter(matches);
+  const active = [...core, ...source].filter(matches);
+  const pending = (memory?.groups?.pending ?? memory?.pending ?? []).filter(matches);
+  const archived = (memory?.groups?.archived ?? memory?.archived ?? []).filter(matches);
   const visible = statusFilter === "active" ? active : statusFilter === "archived" ? archived : [...active, ...pending, ...archived];
 
   return <Panel title="Memory">
     <p className="muted">This is what Continuity Layer is remembering for the selected project.</p>
     <p className="helperText">Archive hides a record from active context and packets, but keeps the history. Restore brings it back into active memory.</p>
+    <section className="workflowRunner memoryQaRunner">
+      <div>
+        <h4>Continuity QA</h4>
+        <p className="helperText">This checks for memory floods, stale summaries, fixture-derived checks, noisy drafts, and duplicate source summaries. Repairs only change Continuity Layer memory.</p>
+      </div>
+      <div className="intakeActions">
+        <span>{qaStatus}</span>
+        <button onClick={onRunContinuityQa} disabled={busy}>Run Continuity QA</button>
+      </div>
+      {repairPreview && (
+        <div className="repairPreview">
+          <strong>{repairPreview.summary}</strong>
+          {repairPreview.actions.length ? <RecordList items={repairPreview.actions.map((action) => ({ title: action.title, meta: `${action.action_type} · ${action.severity}`, body: action.description }))} /> : null}
+          {repairPreview.actions.length ? <button onClick={onApplyMemoryRepair} disabled={busy}>Apply reviewed memory repair</button> : null}
+        </div>
+      )}
+    </section>
     <div className="memoryStats">
       <Metric label="Active" value={memory?.counts.active ?? 0} />
       <Metric label="Pending" value={memory?.counts.pending ?? 0} />
@@ -1035,7 +1401,7 @@ function MemoryPanel({
       </label>
       <label>
         Type
-        <select value={typeFilter} onChange={(event) => setTypeFilter(event.target.value as "all" | MemoryRecordType)}>
+        <select value={typeFilter} onChange={(event) => setTypeFilter(event.target.value as "all" | MemoryRecordType | "draft")}>
           {types.map((type) => <option key={type} value={type}>{type === "all" ? "All types" : type}</option>)}
         </select>
       </label>
@@ -1048,37 +1414,43 @@ function MemoryPanel({
     {memory && !visible.length ? <p className="muted">No memory records match this filter.</p> : null}
     {statusFilter === "all" ? (
       <div className="memorySections">
-        <MemorySection title="Active Memory" items={active} onArchive={onArchive} onRestore={onRestore} busy={busy} />
-        <MemorySection title="Pending Drafts" items={pending} onArchive={onArchive} onRestore={onRestore} busy={busy} />
-        <MemorySection title="Archived Memory" items={archived} onArchive={onArchive} onRestore={onRestore} busy={busy} />
+        <MemorySection title="Core Memory" items={core} onArchive={onArchive} onRestore={onRestore} onAcceptSource={onAcceptSource} onDismissDraft={onDismissDraft} busy={busy} />
+        <MemorySection title="Source Summaries" items={source} onArchive={onArchive} onRestore={onRestore} onAcceptSource={onAcceptSource} onDismissDraft={onDismissDraft} busy={busy} />
+        <MemorySection title="Operational Evidence" items={operational} onArchive={onArchive} onRestore={onRestore} onAcceptSource={onAcceptSource} onDismissDraft={onDismissDraft} busy={busy} />
+        <MemorySection title="Pending Review" items={pending} onArchive={onArchive} onRestore={onRestore} onAcceptSource={onAcceptSource} onDismissDraft={onDismissDraft} busy={busy} />
+        <MemorySection title="Archived Memory" items={archived} onArchive={onArchive} onRestore={onRestore} onAcceptSource={onAcceptSource} onDismissDraft={onDismissDraft} busy={busy} />
       </div>
     ) : (
       <div className="memoryGrid">
-        {visible.map((item) => <MemoryCard key={`${item.type}-${item.id}`} item={item} onArchive={onArchive} onRestore={onRestore} busy={busy} />)}
+        {visible.map((item) => <MemoryCard key={`${item.type}-${item.id}`} item={item} onArchive={onArchive} onRestore={onRestore} onAcceptSource={onAcceptSource} onDismissDraft={onDismissDraft} busy={busy} />)}
       </div>
     )}
   </Panel>;
 }
 
-function MemorySection({ title, items, onArchive, onRestore, busy }: {
+function MemorySection({ title, items, onArchive, onRestore, onAcceptSource, onDismissDraft, busy }: {
   title: string;
   items: MemoryItem[];
   onArchive: (item: MemoryItem) => void;
   onRestore: (item: MemoryItem) => void;
+  onAcceptSource: (item: MemoryItem) => void;
+  onDismissDraft: (item: MemoryItem) => void;
   busy: boolean;
 }) {
   return <section>
     <h4>{title}</h4>
     {items.length ? <div className="memoryGrid">{items.map((item) => (
-      <MemoryCard key={`${item.type}-${item.id}`} item={item} onArchive={onArchive} onRestore={onRestore} busy={busy} />
+        <MemoryCard key={`${item.type}-${item.id}`} item={item} onArchive={onArchive} onRestore={onRestore} onAcceptSource={onAcceptSource} onDismissDraft={onDismissDraft} busy={busy} />
     ))}</div> : <p className="muted">Nothing here yet.</p>}
   </section>;
 }
 
-function MemoryCard({ item, onArchive, onRestore, busy }: {
+function MemoryCard({ item, onArchive, onRestore, onAcceptSource, onDismissDraft, busy }: {
   item: MemoryItem;
   onArchive: (item: MemoryItem) => void;
   onRestore: (item: MemoryItem) => void;
+  onAcceptSource: (item: MemoryItem) => void;
+  onDismissDraft: (item: MemoryItem) => void;
   busy: boolean;
 }) {
   return <article className="memoryCard">
@@ -1093,6 +1465,9 @@ function MemoryCard({ item, onArchive, onRestore, busy }: {
       <span>{new Date(item.timestamp).toLocaleString()}</span>
       {item.archived_reason && <span>Archived: {item.archived_reason}</span>}
     </div>
+    {item.status === "pending" && item.type === "source" && <button onClick={() => onAcceptSource(item)} disabled={busy}>Accept source summary</button>}
+    {item.status === "pending" && item.type === "source" && <button className="secondaryButton" onClick={() => onArchive(item)} disabled={busy}>Archive source summary</button>}
+    {item.status === "pending" && item.type === "draft" && <button className="secondaryButton" onClick={() => onDismissDraft(item)} disabled={busy}>Dismiss draft</button>}
     {item.status === "active" && <button className="secondaryButton" onClick={() => onArchive(item)} disabled={busy}>Archive</button>}
     {item.status === "archived" && <button onClick={() => onRestore(item)} disabled={busy}>Restore</button>}
   </article>;

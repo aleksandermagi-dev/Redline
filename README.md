@@ -9,7 +9,9 @@ Continuity Layer tracks not just what changed, but why it changed: decisions, br
 - A standalone local web app and API service.
 - A SQLite-backed memory/coherence layer for complex projects.
 - A visible Memory tab for active, pending, archived, and sourced project memory.
+- A Decision Review tab where pending why-layer suggestions can be approved or dismissed one at a time.
 - A project discovery tool that can scan folders, detect checks, and create reviewable project memory drafts.
+- A dedicated Validation tab that consolidates test/build/validation commands into one readable project verification view.
 - A continuity-aware workflow substrate for developer workflows like PR review, documentation review, and refactor tracking.
 - A universal helper for software builds, research, writing/worldbuilding, startups, and other evolving systems.
 - A future-friendly bridge for assistants such as Azari to request compact, sourced project context.
@@ -107,9 +109,10 @@ The desktop path keeps the same React UI. In Tauri mode, `Add Project Folder` op
 1. Start the app with `npm run dev`.
 2. Use `Add Project Folder` for whole-project tracking, `Add Single File` for a README/doc/config file, or `Scan path` for a pasted local path.
 3. Track a project candidate.
-4. Review the generated draft before accepting decisions/tasks/branches.
-5. Generate a Project Health report.
-6. Open Reports and export Markdown, JSON, or continuity packets.
+4. Open Decision Review to approve or dismiss why-layer decisions one at a time.
+5. Review the remaining generated draft before accepting tasks, branches, concepts, or drift warnings.
+6. Generate a Project Health report.
+7. Open Reports and export Markdown, JSON, or continuity packets.
 
 Project discovery shows why each candidate was found and warns when generated/cache folders were skipped or when confidence is low. Temporary screenshot folders such as `pics/` are local debugging evidence only and are ignored by git.
 
@@ -123,14 +126,25 @@ The first modules are:
 - `Doc Writer`: checks whether code or API changes need README/docs/docstring updates and drafts documentation notes.
 - `Refactor Tracker`: reviews tracked folder snapshots for TODO/FIXME markers, large files, duplicate-looking patterns, and maintainability risks.
 - `Systems Auditor`: produces validation-first stability audits with confirmed/suspected/future-risk labels, patch priority order, prior-audit memory, and optional Azari-style authority checklist lanes.
+- `Continuity QA`: audits Continuity Layer memory itself for floods, stale summaries, noisy drafts, fixture-derived checks, duplicate source memory, and repair options.
 
 These are not separate agents. They do not maintain their own memory, call external services, run discovered commands, or mutate project files. Each run produces suggested guidance first: review comments, documentation drafts, refactor recommendations, or proposed patch text. After a human or AI reviewer approves the run, Continuity Layer records it as implementation guidance with provenance. Humans or AI agents can then use that approved guidance to implement fixes explicitly.
 
 ## Memory And Archive
 
-The Memory tab shows what Continuity Layer is actively remembering: summary sources, decisions, branches, tasks, drift risks, concepts, workflow/audit runs, checks, signals, snapshots, pending drafts, and archived records.
+The Memory tab shows what Continuity Layer is actively remembering: core project memory, source summaries, operational evidence, pending review, and archived records. Raw checks, signals, and snapshots stay available without crowding the default memory view.
+
+The Decision Review tab is the main why-layer learning surface. Approving a decision saves rationale, constraints, tradeoffs, alternatives, failed paths, reversal conditions, confidence, and provenance into durable decision memory. Dismissing a suggestion preserves the rejection history without adding it to active decision memory or continuity packets.
+
+Source memory is created from scanned Markdown summaries and similar JSON groups. It starts pending so users can review it before it becomes active context for packets, exports, and future audits.
 
 Archive is soft and reversible. Archiving hides a record from active overview lists and continuity packets, but keeps the historical record available in Archived Memory and exports. It never deletes or modifies imported project files.
+
+Health reports include a model version. Older reports are marked as legacy/stale in the app and can be refreshed from active memory, checks, snapshots, tasks, branches, and drift.
+
+Continuity QA and Memory Repair help clean up old noisy scans. The repair preview shows exactly what would be archived, dismissed, or rebuilt before anything is applied. Repairs only affect Continuity Layer's SQLite memory; imported project files are never changed.
+
+Validation memory is consolidated. Repeated detected checks do not become a pile of active memory cards; the Validation tab keeps the current verification picture, recommended command, and failure/stale status.
 
 ## For AI Agents
 
@@ -148,6 +162,8 @@ Then agents or humans can use the CLI:
 npm run continuity -- projects
 npm run continuity -- packet --project "Azari" --budget small
 npm run continuity -- decisions --project "Azari" --topic "workflow modules"
+npm run continuity -- health --project "Azari"
+npm run continuity -- memory --project "Azari"
 npm run continuity -- update --project "Azari" --note "Decision: keep agent writes review-safe." --source codex
 ```
 
@@ -166,6 +182,8 @@ Available MCP tools:
 - `get_recent_changes`
 - `get_relevant_decisions`
 - `get_detected_checks`
+- `get_health_report`
+- `get_project_memory`
 - `record_project_update`
 
 Example agent prompts:

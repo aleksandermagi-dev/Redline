@@ -1,5 +1,6 @@
 import type { ExtractionDraftPayload, ProjectHealthReport, ProjectOverview } from "../../shared/types";
-import { id, now } from "./db";
+import { driftExplanation, healthInterpretation } from "../../shared/readability";
+import { currentHealthModelVersion, id, now } from "./db";
 
 export interface AiAdapter {
   provider: string;
@@ -47,7 +48,7 @@ export class HeuristicAdapter implements AiAdapter {
       confidence: 0.72,
       source
     }));
-    const tasks = extractList(lines, ["todo", "task", "next", "blocked", "implement", "build", "fix"]).map((text) => ({
+    const tasks = extractTaskSuggestions(lines).map((text) => ({
       task: cleanLead(text),
       status: /blocked|waiting|stuck/i.test(text) ? "blocked" as const : "active" as const,
       priority: /urgent|first|critical|important/i.test(text) ? 3 : 2,
@@ -56,7 +57,7 @@ export class HeuristicAdapter implements AiAdapter {
       blocker_reason: /blocked|waiting|stuck/i.test(text) ? text : "",
       source
     }));
-    const branches = extractList(lines, ["branch", "path", "option", "unresolved", "maybe", "could"]).map((text) => ({
+    const branches = extractBranchSuggestions(lines).map((text) => ({
       branch_name: titleFrom(text),
       description: cleanLead(text),
       status: /paused/i.test(text) ? "paused" as const : /abandoned/i.test(text) ? "abandoned" as const : "unresolved" as const,
@@ -92,8 +93,12 @@ export class HeuristicAdapter implements AiAdapter {
     const contradictions = overview.driftWarnings.filter((warning) => /conflict|contradict|diverge/i.test(warning.drift_type + warning.description)).length;
     const missingChecks = overview.checks.some((check) => ["test", "validation"].includes(check.check_type)) ? 0 : 1;
     const stabilityRisks = overview.signals.filter((signal) => signal.signal_type === "stability-risk").length;
-    const driftScore = clamp(20 + unresolved * 8 + blocked * 10 + stale * 6 + contradictions * 12 + missingChecks * 12 + stabilityRisks * 5, 0, 100);
-    const continuityScore = clamp(92 - driftScore + Math.min(overview.decisions.length * 3 + overview.events.length * 2, 25), 0, 100);
+    const snapshotBonus = Math.min(overview.folderSnapshots.length * 4, 8);
+    const checkBonus = missingChecks ? 0 : 8;
+    const signalBonus = Math.min(overview.signals.filter((signal) => signal.signal_type !== "stability-risk").length, 4);
+    const historyBonus = Math.min(overview.decisions.length * 3 + overview.events.length * 2, 20);
+    const driftScore = clamp(15 + unresolved * 8 + blocked * 10 + stale * 6 + contradictions * 12 + missingChecks * 12 + stabilityRisks * 7 - (missingChecks ? 0 : 5), 0, 100);
+    const continuityScore = clamp(68 + historyBonus + snapshotBonus + checkBonus + signalBonus - unresolved * 4 - blocked * 7 - overview.driftWarnings.length * 5 - missingChecks * 10 - stabilityRisks * 4, 0, 100);
     const recommendations = [
       unresolved > 0 ? "Review unresolved branches and either merge, pause, or abandon the ones that no longer serve the current project." : "Keep branch state explicit as new paths appear.",
       blocked > 0 ? "Resolve or reframe blocked tasks before adding more execution work." : "Capture new blockers as soon as they appear.",
@@ -111,7 +116,24 @@ export class HeuristicAdapter implements AiAdapter {
       contradiction_count: contradictions,
       summary: `${overview.project.name} has ${continuityScore >= 70 ? "solid" : "fragile"} continuity with ${unresolved} unresolved branch(es), ${blocked} blocked task(s), and ${overview.driftWarnings.length} drift warning(s).`,
       recommendations,
-      timestamp: now()
+      timestamp: now(),
+      health_model_version: currentHealthModelVersion,
+      health_interpretation: healthInterpretation({
+        id: "",
+        project_id: overview.project.id,
+        continuity_score: continuityScore,
+        drift_score: driftScore,
+        unresolved_branch_count: unresolved,
+        stale_assumption_count: stale,
+        blocked_task_count: blocked,
+        contradiction_count: contradictions,
+        summary: "",
+        recommendations: [],
+        timestamp: "",
+        health_model_version: currentHealthModelVersion
+      }, overview.validationSummary),
+      drift_interpretation: driftExplanation(driftScore),
+      result_meaning: "Health is a plain-language readiness signal based on accepted memory. It does not run tests or prove the project is correct."
     };
   }
 }
@@ -122,6 +144,42 @@ function extractList(lines: string[], markers: string[]) {
     .map(cleanLead)
     .filter((line, index, all) => line.length > 6 && all.indexOf(line) === index)
     .slice(0, 8);
+}
+
+function extractTaskSuggestions(lines: string[]) {
+  return lines
+    .filter((line) => {
+      const cleaned = cleanLead(line);
+      if (isProductFraming(cleaned)) return false;
+      return /^(?:[-*#\d.)\s]*)?(todo|task|next|blocked|fix|implement|build)\s*:/i.test(line)
+        || /\b(need to|needs to|must|should)\s+(fix|implement|build|wire|add|review|test)\b/i.test(cleaned)
+        || /\b(blocked|waiting|stuck)\b/i.test(cleaned);
+    })
+    .map(cleanLead)
+    .filter(uniqueUseful)
+    .slice(0, 8);
+}
+
+function extractBranchSuggestions(lines: string[]) {
+  return lines
+    .filter((line) => {
+      const cleaned = cleanLead(line);
+      if (isProductFraming(cleaned)) return false;
+      return /^(?:[-*#\d.)\s]*)?(branch|option|unresolved|open path|future path)\s*:/i.test(line)
+        || /\b(unresolved|open path|future path|maybe|option)\b/i.test(cleaned)
+        || /\b(explore|consider)\b.{0,80}\b(later|future|path|option)\b/i.test(cleaned);
+    })
+    .map(cleanLead)
+    .filter(uniqueUseful)
+    .slice(0, 8);
+}
+
+function uniqueUseful(line: string, index: number, all: string[]) {
+  return line.length > 6 && all.indexOf(line) === index;
+}
+
+function isProductFraming(line: string) {
+  return /tracks? not just what changed|why it changed|why your project evolved|shared project memory|local-first project continuity|continuity layer is|long-running,? evolving work|stop re-explaining your project/i.test(line);
 }
 
 function cleanLead(value: string) {
@@ -146,12 +204,14 @@ function extractConcepts(note: string) {
 
 function detectDraftDrift(note: string, currentSummary: string, unresolvedCount: number, blockedCount: number, _source: string) {
   const warnings: ExtractionDraftPayload["driftWarnings"] = [];
-  if (/instead|pivot|changed direction|no longer|used to/i.test(note)) {
+  const hasPriorSummary = currentSummary.trim().length > 80;
+  const explicitPivot = /(instead|pivot|changed direction|no longer|used to|replaced|moving from|move from).{0,120}/i.test(note);
+  if (explicitPivot && (hasPriorSummary || /(instead|pivot|changed direction|no longer|used to)/i.test(note))) {
     warnings.push({
       drift_type: "direction-change",
       description: "The update suggests project direction may have changed and should be reconciled with prior rationale.",
       severity: 3,
-      evidence: [firstMatch(note, /(instead|pivot|changed direction|no longer|used to).{0,120}/i)],
+      evidence: [firstMatch(note, /(instead|pivot|changed direction|no longer|used to|replaced|moving from|move from).{0,120}/i)],
       suggested_review: "Confirm whether this is an intentional pivot and record the why-layer."
     });
   }

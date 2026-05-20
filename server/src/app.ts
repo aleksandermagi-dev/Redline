@@ -4,20 +4,28 @@ import { z } from "zod";
 import { createAiAdapter } from "./ai";
 import {
   acceptExtraction,
+  approveDecisionSuggestion,
   acceptWorkflowRun,
   archiveMemoryRecord,
   createDb,
+  applyMemoryRepair,
   createProject,
+  createMemoryRepairPreview,
   deleteProject,
+  dismissExtractionDraft,
+  dismissDecisionSuggestion,
+  getDecisionReview,
   getOverview,
   getProject,
   getProjectChecks,
+  getProjectValidationSummary,
   getProjectMemory,
   id,
   insertEvent,
   insertExtractionDraft,
   insertFolderSnapshot,
   insertHealthReport,
+  insertSourceMemoryRecords,
   insertWorkflowRun,
   listWorkflowRuns,
   listProjects,
@@ -25,7 +33,9 @@ import {
   replaceProjectChecks,
   replaceProjectSignals,
   restoreMemoryRecord,
+  acceptSourceMemoryRecord,
   rejectWorkflowRun,
+  refreshProjectValidationSummary,
   updateProjectSummary,
   type AppDb
 } from "./db";
@@ -48,7 +58,9 @@ import {
 } from "./discovery";
 import { toMarkdown } from "./export";
 import { createSnapshotFromBrowserSelection, createSnapshotFromFiles, createSnapshotFromLocalPath, snapshotToUpdateNote } from "./folders";
+import { buildSourceMemoryDrafts, sourceRecordFromDraft } from "./sourceMemory";
 import { getWorkflowModule, getWorkflowModules, runWorkflowModule, workflowInputSummary } from "./workflows";
+import { healthInterpretation, validationExplanation, warningExplanation } from "../../shared/readability";
 
 export function createApp(db: AppDb = createDb()) {
   const app = express();
@@ -111,6 +123,7 @@ export function createApp(db: AppDb = createDb()) {
       const files = fileSnapshotToProjectFiles(fileSnapshot);
       const snapshot = createSnapshotFromFiles(project.id, projectName, "browser-selection", files, 1);
       insertFolderSnapshot(db, snapshot);
+      insertSourceMemoryRecords(db, buildSourceMemoryDrafts(snapshot).map((draft) => sourceRecordFromDraft(project.id, snapshot.id, draft)));
       const checks = replaceProjectChecks(db, project.id, detectChecks(files));
       const signals = replaceProjectSignals(db, project.id, detectSignals(files));
       const note = snapshotToUpdateNote(snapshot);
@@ -155,17 +168,42 @@ export function createApp(db: AppDb = createDb()) {
 
   app.post("/api/projects/:id/memory/:type/:recordId/archive", (req, res) => {
     const input = z.object({ reason: z.string().optional() }).parse(req.body ?? {});
-    const type = z.enum(["event", "decision", "concept", "branch", "task", "drift", "snapshot", "check", "signal", "workflow"]).parse(req.params.type);
+    const type = z.enum(["event", "decision", "concept", "branch", "task", "drift", "snapshot", "check", "signal", "workflow", "source"]).parse(req.params.type);
     const memory = archiveMemoryRecord(db, req.params.id, type, req.params.recordId, input.reason ?? "Archived from Memory tab.");
     if (!memory) return res.status(404).json({ error: "Memory record not found" });
     res.json(memory);
   });
 
   app.post("/api/projects/:id/memory/:type/:recordId/restore", (req, res) => {
-    const type = z.enum(["event", "decision", "concept", "branch", "task", "drift", "snapshot", "check", "signal", "workflow"]).parse(req.params.type);
+    const type = z.enum(["event", "decision", "concept", "branch", "task", "drift", "snapshot", "check", "signal", "workflow", "source"]).parse(req.params.type);
     const memory = restoreMemoryRecord(db, req.params.id, type, req.params.recordId);
     if (!memory) return res.status(404).json({ error: "Memory record not found" });
     res.json(memory);
+  });
+
+  app.post("/api/projects/:id/memory/source/:recordId/accept", (req, res) => {
+    const memory = acceptSourceMemoryRecord(db, req.params.id, req.params.recordId);
+    if (!memory) return res.status(404).json({ error: "Source memory record not found" });
+    res.json(memory);
+  });
+
+  app.post("/api/projects/:id/drafts/:draftId/dismiss", (req, res) => {
+    const input = z.object({ reason: z.string().optional() }).parse(req.body ?? {});
+    const memory = dismissExtractionDraft(db, req.params.id, req.params.draftId, input.reason ?? "Dismissed from Memory tab.");
+    if (!memory) return res.status(404).json({ error: "Pending extraction draft not found" });
+    res.json(memory);
+  });
+
+  app.get("/api/projects/:id/memory/repair-preview", (req, res) => {
+    const preview = createMemoryRepairPreview(db, req.params.id);
+    if (!preview) return res.status(404).json({ error: "Project not found" });
+    res.json(preview);
+  });
+
+  app.post("/api/projects/:id/memory/repair-apply", (req, res) => {
+    const result = applyMemoryRepair(db, req.params.id);
+    if (!result) return res.status(404).json({ error: "Project not found" });
+    res.json(result);
   });
 
   app.get("/api/projects/:id/decisions/relevant", (req, res) => {
@@ -173,6 +211,29 @@ export function createApp(db: AppDb = createDb()) {
     if (!overview) return res.status(404).json({ error: "Project not found" });
     const topic = z.string().default("").parse(req.query.topic ?? "");
     res.json(relevantDecisions(overview, topic));
+  });
+
+  app.get("/api/projects/:id/decision-review", (req, res) => {
+    const review = getDecisionReview(db, req.params.id);
+    if (!review) return res.status(404).json({ error: "Project not found" });
+    res.json(review);
+  });
+
+  app.post("/api/projects/:id/decision-review/:draftId/:decisionIndex/approve", (req, res) => {
+    const decisionIndex = Number(req.params.decisionIndex);
+    if (!Number.isInteger(decisionIndex) || decisionIndex < 0) return res.status(400).json({ error: "Decision index must be a non-negative integer" });
+    const review = approveDecisionSuggestion(db, req.params.id, req.params.draftId, decisionIndex);
+    if (!review) return res.status(404).json({ error: "Pending decision suggestion not found" });
+    res.json(review);
+  });
+
+  app.post("/api/projects/:id/decision-review/:draftId/:decisionIndex/dismiss", (req, res) => {
+    const input = z.object({ reason: z.string().optional() }).parse(req.body ?? {});
+    const decisionIndex = Number(req.params.decisionIndex);
+    if (!Number.isInteger(decisionIndex) || decisionIndex < 0) return res.status(400).json({ error: "Decision index must be a non-negative integer" });
+    const review = dismissDecisionSuggestion(db, req.params.id, req.params.draftId, decisionIndex, input.reason ?? "Dismissed from Decision Review.");
+    if (!review) return res.status(404).json({ error: "Pending decision suggestion not found" });
+    res.json(review);
   });
 
   app.get("/api/projects/:id/recent-changes", (req, res) => {
@@ -294,6 +355,7 @@ export function createApp(db: AppDb = createDb()) {
         ? createSnapshotFromLocalPath(project.id, input.folderPath)
         : createSnapshotFromBrowserSelection(project.id, input.folderName ?? "Selected folder", input.files ?? []);
       insertFolderSnapshot(db, snapshot);
+      insertSourceMemoryRecords(db, buildSourceMemoryDrafts(snapshot).map((draft) => sourceRecordFromDraft(project.id, snapshot.id, draft)));
       replaceProjectChecks(db, project.id, detectChecks(snapshot.files));
       replaceProjectSignals(db, project.id, detectSignals(snapshot.files));
 
@@ -327,7 +389,7 @@ export function createApp(db: AppDb = createDb()) {
       const result = input.rootPath
         ? scanLocalProjectDiscovery(input.rootPath)
         : scanBrowserProjectDiscovery(input.folderName ?? "Selected folder", input.files ?? []);
-      res.json(result);
+      res.json({ ...result, warnings: result.warnings.map((warning) => ({ ...warning, warning_explanation: warningExplanation(warning.code, warning.message) })) });
     } catch (error) {
       next(error);
     }
@@ -375,6 +437,7 @@ export function createApp(db: AppDb = createDb()) {
       updateProjectSummary(db, project.id, summary);
       const snapshot = createSnapshotFromFiles(project.id, candidate.path, candidate.source, candidate.files, candidate.files.length);
       insertFolderSnapshot(db, snapshot);
+      insertSourceMemoryRecords(db, buildSourceMemoryDrafts(snapshot).map((draft) => sourceRecordFromDraft(project.id, snapshot.id, draft)));
       const checks = replaceProjectChecks(db, project.id, candidate.detected_checks);
       const signals = replaceProjectSignals(db, project.id, candidate.signals);
       const event = insertEvent(db, project.id, snapshotToUpdateNote(snapshot), `discovery:${candidate.source}`);
@@ -409,6 +472,23 @@ export function createApp(db: AppDb = createDb()) {
     res.json(getProjectChecks(db, req.params.id));
   });
 
+  app.get("/api/projects/:id/validation", (req, res) => {
+    const project = getProject(db, req.params.id);
+    if (!project) return res.status(404).json({ error: "Project not found" });
+    res.json(getProjectValidationSummary(db, req.params.id) ?? refreshProjectValidationSummary(db, req.params.id));
+  });
+
+  app.post("/api/projects/:id/validation/refresh", (req, res) => {
+    const input = z.object({
+      status: z.enum(["unknown", "passing", "failing", "stale", "needs-setup"]).optional(),
+      failure: z.string().optional(),
+      source: z.string().optional()
+    }).parse(req.body ?? {});
+    const summary = refreshProjectValidationSummary(db, req.params.id, input);
+    if (!summary) return res.status(404).json({ error: "Project not found" });
+    res.status(201).json(summary);
+  });
+
   app.get("/api/benchmarks/azari-continuity-trial", (_req, res) => {
     res.json(azariContinuityTrial);
   });
@@ -429,7 +509,16 @@ export function createApp(db: AppDb = createDb()) {
     const overview = getOverview(db, req.params.id);
     if (!overview) return res.status(404).json({ error: "Project not found" });
     const memory = getProjectMemory(db, req.params.id);
-    if (req.query.format === "json") return res.json({ ...overview, memory });
+    if (req.query.format === "json") return res.json({
+      ...overview,
+      memory,
+      how_to_read_report: {
+        continuity: "Continuity score means how easy the project should be to understand and resume from accepted memory.",
+        drift: "Drift score means how much direction change, unresolved work, or stale context may need review. Lower is better.",
+        validation: validationExplanation(overview.validationSummary),
+        health: healthInterpretation(overview.latestHealthReport, overview.validationSummary)
+      }
+    });
     res.type("text/markdown").send(toMarkdown(overview, memory));
   });
 

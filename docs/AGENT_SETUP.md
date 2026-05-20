@@ -58,6 +58,12 @@ Get latest health report:
 npm run continuity -- health --project "Project name"
 ```
 
+Inspect grouped project memory:
+
+```bash
+npm run continuity -- memory --project "Project name"
+```
+
 Record an agent update as a draft:
 
 ```bash
@@ -79,9 +85,11 @@ MCP tools:
 - `get_recent_changes`
 - `get_relevant_decisions`
 - `get_detected_checks`
+- `get_health_report`
+- `get_project_memory`
 - `record_project_update`
 
-`record_project_update` creates a pending draft through `/agent-updates`. It never accepts durable memory automatically and never mutates source files.
+`get_project_memory` and `get_health_report` are read-only. `record_project_update` creates a pending draft through `/agent-updates`. It never accepts durable memory automatically and never mutates source files.
 
 ## Example Agent Prompts
 

@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { createFileSnapshotFromBrowserFile, detectChecks, detectSignals, scanBrowserProjectDiscovery, scanLocalProjectDiscovery, scanLocalProjects } from "../server/src/discovery";
+import { buildSourceMemoryDrafts } from "../server/src/sourceMemory";
 
 const tempRoots: string[] = [];
 
@@ -77,6 +78,22 @@ describe("project discovery", () => {
     expect(candidates[0].name).toBe(path.basename(root));
   });
 
+  it("prioritizes root project evidence over fixture docs when scanning a repo root", () => {
+    const root = tempProject();
+    fs.mkdirSync(path.join(root, "fixtures", "demo"), { recursive: true });
+    fs.writeFileSync(path.join(root, "README.md"), "# Real Root\nContinuity Layer root docs.");
+    fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({ scripts: { test: "vitest run", verify: "npm test" } }));
+    fs.writeFileSync(path.join(root, "fixtures", "demo", "README.md"), "# Fixture Demo\nThis should not become the root summary.");
+    fs.writeFileSync(path.join(root, "fixtures", "demo", "package.json"), JSON.stringify({ scripts: { system_sweep: "node fixture-sweep.js" } }));
+
+    const candidate = scanLocalProjects(root)[0];
+
+    expect(candidate.readme_preview).toContain("Real Root");
+    expect(candidate.readme_preview).not.toContain("Fixture Demo");
+    expect(candidate.detected_checks[0].source).toBe("package.json");
+    expect(candidate.detected_checks.some((check) => check.source.startsWith("fixtures/"))).toBe(false);
+  });
+
   it("returns scan warnings for ignored generated folders and no candidates", () => {
     const root = tempProject();
     fs.mkdirSync(path.join(root, ".pytest_cache"), { recursive: true });
@@ -129,5 +146,38 @@ describe("project discovery", () => {
     expect(candidate?.detected_checks.some((check) => check.command === "npm run system_sweep")).toBe(true);
     expect(candidate?.detected_checks.some((check) => check.check_type === "validation")).toBe(true);
     expect(candidate?.files.some((file) => file.path.includes("node_modules"))).toBe(false);
+  });
+
+  it("summarizes markdown and groups similar JSON files as source memory", () => {
+    const drafts = buildSourceMemoryDrafts({
+      id: "s1",
+      project_id: "p1",
+      folder_path: "demo",
+      source: "browser-selection",
+      file_count: 3,
+      tracked_extensions: [".md", ".json"],
+      summary: "",
+      timestamp: "",
+      files: [
+        { path: "README.md", size: 80, kind: "text", excerpt: "# Demo Project\nGoal: keep context stable.\nRun npm test." },
+        { path: "data/a.json", size: 80, kind: "text", excerpt: JSON.stringify({ id: "a", messages: [{ role: "user", content: "one" }], created_at: "now" }) },
+        { path: "data/b.json", size: 80, kind: "text", excerpt: JSON.stringify({ id: "b", messages: [{ role: "assistant", content: "two" }], created_at: "now" }) }
+      ]
+    });
+
+    expect(drafts.some((draft) => draft.source_kind === "markdown" && draft.summary.includes("Goal: keep context stable"))).toBe(true);
+    expect(drafts.some((draft) => draft.source_kind === "json-group" && draft.source_paths.length === 2)).toBe(true);
+  });
+
+  it("does not duplicate generic validation checks from repeated JSON backups", () => {
+    const result = scanBrowserProjectDiscovery("Backup", [
+      { path: "Backup/README.md", size: 40, text: "Run system_sweep before release." },
+      { path: "Backup/data/a.json", size: 80, text: JSON.stringify({ text: "system_sweep mentioned in old export", id: "1" }) },
+      { path: "Backup/data/b.json", size: 80, text: JSON.stringify({ text: "system_sweep mentioned in old export", id: "2" }) }
+    ]);
+
+    const validationChecks = result.candidates[0].detected_checks.filter((check) => check.check_type === "validation");
+    expect(validationChecks).toHaveLength(1);
+    expect(validationChecks[0].source).toBe("README.md");
   });
 });

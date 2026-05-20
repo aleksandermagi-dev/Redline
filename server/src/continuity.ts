@@ -7,6 +7,7 @@ import type {
   RecentChangesSummary,
   RelevantDecisionResult
 } from "../../shared/types";
+import { driftExplanation, healthInterpretation, validationExplanation } from "../../shared/readability";
 import { now } from "./db";
 
 const budgetLimits: Record<ContinuityBudget, { events: number; decisions: number; branches: number; tasks: number; checks: number; risks: number; chars: number }> = {
@@ -78,6 +79,12 @@ export function createContinuityPacket(overview: ProjectOverview, budget: Contin
     updated_at
   }));
   const checks = overview.checks.slice(0, limits.checks).map(({ id, command, check_type, source, confidence }) => ({ id, command, check_type, source, confidence }));
+  const validationSummary = overview.validationSummary ? {
+    status: overview.validationSummary.status,
+    primary_command: overview.validationSummary.primary_command,
+    last_failure_summary: overview.validationSummary.last_failure_summary,
+    updated_at: overview.validationSummary.updated_at
+  } : undefined;
   const packet: ContinuityPacket = {
     project_id: overview.project.id,
     project_name: overview.project.name,
@@ -90,12 +97,17 @@ export function createContinuityPacket(overview: ProjectOverview, budget: Contin
     unresolved_branches: branches,
     active_tasks: tasks,
     detected_checks: checks,
+    validation_summary: validationSummary,
+    health_interpretation: healthInterpretation(overview.latestHealthReport, overview.validationSummary),
+    drift_interpretation: overview.latestHealthReport ? driftExplanation(overview.latestHealthReport.drift_score) : "No drift score yet. Generate a health report after adding project context.",
+    validation_interpretation: validationExplanation(overview.validationSummary),
     drift_and_stability_risks: risks,
     recommended_next_review: nextReview(overview, risks),
     provenance: {
       event_count: overview.events.length,
       decision_count: overview.decisions.length,
       folder_snapshot_count: overview.folderSnapshots.length,
+      source_memory_count: overview.sourceMemory.length,
       archived_memory_count: overview.archived_memory_count ?? 0,
       latest_event_timestamp: overview.events[0]?.timestamp,
       latest_snapshot_timestamp: overview.folderSnapshots[0]?.timestamp
@@ -141,14 +153,17 @@ function scoreDecision(decision: DecisionRecord, terms: Set<string>) {
 
 function summaryFor(overview: ProjectOverview) {
   const health = overview.latestHealthReport?.summary;
-  const checkText = overview.checks.length ? `Detected checks: ${overview.checks.slice(0, 4).map((check) => check.command).join(", ")}.` : "No validation checks detected yet.";
+  const validationText = overview.validationSummary
+    ? `Validation: ${overview.validationSummary.status}${overview.validationSummary.primary_command ? ` via ${overview.validationSummary.primary_command}` : ""}.`
+    : overview.checks.length ? `Validation commands detected: ${overview.checks.slice(0, 3).map((check) => check.command).join(", ")}.` : "No validation checks detected yet.";
   const branchText = overview.branches.filter((branch) => ["active", "unresolved", "paused"].includes(branch.status)).length;
   const riskText = overview.driftWarnings.length + overview.signals.filter((signal) => signal.signal_type === "stability-risk").length;
   return [
     overview.project.current_state_summary || overview.project.description || `${overview.project.name} is tracked but does not yet have an accepted summary.`,
     health,
+    overview.sourceMemory.length ? `Source memory: ${overview.sourceMemory.slice(0, 3).map((item) => item.title).join("; ")}.` : "",
     `${branchText} unresolved or paused branch(es). ${riskText} drift/stability risk(s).`,
-    checkText
+    validationText
   ].filter(Boolean).join(" ");
 }
 
@@ -158,6 +173,7 @@ function nextReview(overview: ProjectOverview, risks: ContinuityPacket["drift_an
   if (risks[0]) return `Review ${risks[0].kind} risk: ${risks[0].label}`;
   const branch = overview.branches.find((item) => ["active", "unresolved", "paused"].includes(item.status));
   if (branch) return `Clarify branch status: ${branch.branch_name}`;
+  if (overview.validationSummary?.primary_command) return `Recommended verification command: ${overview.validationSummary.primary_command}`;
   const validation = overview.checks.find((check) => ["test", "validation"].includes(check.check_type));
   if (validation) return `Recommended verification command: ${validation.command}`;
   return "Add or refresh project context, then generate a health report.";

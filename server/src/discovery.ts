@@ -135,7 +135,10 @@ export function scanBrowserProjectDiscovery(folderName: string, files: BrowserFo
 
 export function candidateFromFiles(name: string, candidatePath: string, source: ProjectCandidate["source"], files: BrowserFolderFileInput[]): ProjectCandidate | undefined {
   if (isIgnoredDirectory(name) || isLowValueCandidateName(name)) return undefined;
-  const capped = files.filter((file) => !hasIgnoredPathSegment(file.path)).slice(0, maxFiles);
+  const capped = files
+    .filter((file) => !hasIgnoredPathSegment(file.path))
+    .sort((a, b) => projectFilePriority(a.path) - projectFilePriority(b.path))
+    .slice(0, maxFiles);
   const normalized: FolderSnapshotFile[] = capped.map((file) => {
     const filePath = normalizePath(file.path);
     const kind = isTextFile(filePath) ? "text" as const : "binary" as const;
@@ -212,7 +215,9 @@ function collectLocalFiles(root: string): { files: FolderSnapshotFile[]; unreada
 
 export function detectChecks(files: FolderSnapshotFile[]): CheckDraft[] {
   const checks: CheckDraft[] = [];
-  const packageFile = files.find((file) => file.path.toLowerCase().endsWith("package.json") && file.excerpt);
+  const packageFile = files
+    .filter((file) => file.path.toLowerCase().endsWith("package.json") && file.excerpt)
+    .sort((a, b) => projectFilePriority(a.path) - projectFilePriority(b.path))[0];
   if (packageFile?.excerpt) {
     try {
       const parsed = JSON.parse(packageFile.excerpt);
@@ -235,10 +240,10 @@ export function detectChecks(files: FolderSnapshotFile[]): CheckDraft[] {
   if (files.some((file) => file.path.toLowerCase().endsWith("requirements.txt"))) {
     checks.push({ command: "pytest", check_type: "test", source: "requirements.txt", confidence: 0.6 });
   }
-  for (const file of files.filter((item) => /readme|\.md$|\.txt$/i.test(item.path) && item.excerpt)) {
+  for (const file of files.filter((item) => /readme|\.md$|\.txt$/i.test(item.path) && item.excerpt).sort((a, b) => projectFilePriority(a.path) - projectFilePriority(b.path))) {
     checks.push(...commandLines(file.excerpt ?? "", file.path));
   }
-  return dedupeChecks(checks).slice(0, 16);
+  return filterLowValueChecks(dedupeChecks(checks)).slice(0, 16);
 }
 
 export function detectSignals(files: FolderSnapshotFile[], checks = detectChecks(files)): SignalDraft[] {
@@ -275,6 +280,28 @@ function commandLines(text: string, source: string): CheckDraft[] {
   }));
 }
 
+function filterLowValueChecks(checks: CheckDraft[]) {
+  const hasRootConcrete = checks.some((check) => isRootEvidence(check.source) && check.command !== "system_sweep" && !isGenericValidationReference(check));
+  const hasConcreteValidation = checks.some((check) => check.check_type === "validation" && !isGenericValidationReference(check));
+  return checks.filter((check) => {
+    if (hasRootConcrete && isFixtureOrGeneratedPath(check.source)) return false;
+    if (isGenericValidationReference(check) && (hasRootConcrete || hasConcreteValidation || isFixtureOrGeneratedPath(check.source))) return false;
+    return true;
+  });
+}
+
+function isGenericValidationReference(check: CheckDraft) {
+  return check.command === "system_sweep" || check.command === "validate" || check.command === "health check";
+}
+
+function isRootEvidence(source: string) {
+  return !normalizePath(source).includes("/");
+}
+
+function isFixtureOrGeneratedPath(source: string) {
+  return /(^|\/)(fixtures?|demo|demos|logs?|backup|backups|exports?|\.pytest_cache|coverage|dist|build)(\/|$)/i.test(normalizePath(source));
+}
+
 function typeFromCommand(command: string): CheckDraft["check_type"] {
   if (/system_sweep|validate|validation|health|check/i.test(command)) return "validation";
   if (/test|pytest|vitest/i.test(command)) return "test";
@@ -290,6 +317,20 @@ function evidenceFromFiles(files: FolderSnapshotFile[]) {
     const lower = file.toLowerCase();
     return evidenceNames.has(path.basename(lower)) || lower.startsWith("docs/") || lower.startsWith("src/");
   }).slice(0, 12);
+}
+
+function projectFilePriority(filePath: string) {
+  const lower = normalizePath(filePath).toLowerCase();
+  const base = path.basename(lower);
+  if (/^(readme\.md|readme\.txt|package\.json|pyproject\.toml|cargo\.toml|requirements\.txt|tsconfig\.json|vite\.config\.ts|vitest\.config\.ts)$/.test(lower)) return 0;
+  if (/^(src-tauri\/cargo\.toml|src-tauri\/tauri\.conf\.json)$/.test(lower)) return 1;
+  if (lower.startsWith("docs/")) return 2;
+  if (/^(client|server|shared|scripts|src-tauri\/src)\//.test(lower)) return 3;
+  if (lower.startsWith("tests/")) return 4;
+  if (lower.startsWith("fixtures/")) return 8;
+  if (/conversation|backup|export|logs?\//.test(lower)) return 9;
+  if (evidenceNames.has(base)) return 5;
+  return 6;
 }
 
 function findReadme(files: FolderSnapshotFile[]) {

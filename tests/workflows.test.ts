@@ -19,7 +19,8 @@ function overview(files: ProjectOverview["folderSnapshots"][number]["files"] = [
     folderSnapshots: files.length ? [{ id: "s1", project_id: "p1", folder_path: "demo", source: "browser-selection", file_count: files.length, tracked_extensions: [".ts"], summary: "", files, timestamp: "" }] : [],
     checks: [],
     signals: [],
-    workflowRuns: []
+    workflowRuns: [],
+    sourceMemory: []
   };
 }
 
@@ -27,7 +28,7 @@ describe("workflow modules", () => {
   it("registers the three MVP modules with review required by default", () => {
     const modules = getWorkflowModules();
 
-    expect(modules.map((module) => module.id)).toEqual(["pr-reviewer", "doc-writer", "refactor-tracker", "systems-auditor"]);
+    expect(modules.map((module) => module.id)).toEqual(["pr-reviewer", "doc-writer", "refactor-tracker", "systems-auditor", "continuity-qa"]);
     expect(modules.every((module) => module.review_required)).toBe(true);
   });
 
@@ -36,6 +37,7 @@ describe("workflow modules", () => {
 
     expect(output.summary).toContain("PR review");
     expect(output.findings.some((finding) => finding.category === "security")).toBe(true);
+    expect(output.findings[0].result_meaning).toBeDefined();
     expect(output.draft_comments.length).toBeGreaterThan(0);
     expect(output.continuity_updates.branch_suggestions.length).toBeGreaterThan(0);
   });
@@ -76,6 +78,7 @@ describe("workflow modules", () => {
     expect(output.findings.some((finding) => finding.lane === "memory-retrieval")).toBe(true);
     expect(output.findings.some((finding) => finding.already_covered_by?.includes("npm test"))).toBe(true);
     expect(output.findings.every((finding) => finding.audit_memory_status)).toBe(true);
+    expect(output.findings.every((finding) => finding.result_meaning)).toBe(true);
   });
 
   it("uses Azari authority preset without over-cleaning intentional legacy aliases", () => {
@@ -105,5 +108,33 @@ describe("workflow modules", () => {
     }] }, { context: "TODO review routing branch.", lane: "general" });
 
     expect(second.findings.some((finding) => finding.audit_memory_status === "previously-flagged-open")).toBe(true);
+  });
+
+  it("does not escalate plain UI continuity labels as blocker drift", () => {
+    const output = runWorkflowModule("systems-auditor", overview(), {
+      validationReport: "PASS: npm test and npm run build completed.",
+      context: [
+        '<Metric label="Drift" value={report.drift_score} />',
+        '<Metric label="Blocked" value={report.blocked_task_count} />',
+        '<Metric label="Contradictions" value={report.contradiction_count} />',
+        "The health report explains active memory, checks, snapshots, tasks, branches, and drift."
+      ].join("\n")
+    });
+
+    expect(output.findings.some((finding) => finding.stability_impact === "blocks-current-stability")).toBe(false);
+  });
+
+  it("runs Continuity QA against memory quality signals", () => {
+    const output = runWorkflowModule("continuity-qa", {
+      ...overview(),
+      events: [{ id: "e1", project_id: "p1", event_type: "update", summary: `Folder snapshot from demo\n${"x".repeat(2500)}`, source: "folder:local-path", timestamp: "", related_decision_ids: [], related_task_ids: [] }],
+      pendingDrafts: [{ id: "d1", run_id: "r1", project_id: "p1", event_id: "e1", payload: { projectSummary: "Folder snapshot from demo", decisions: [], concepts: [], branches: [], tasks: [], driftWarnings: [] }, created_at: "" }],
+      checks: [{ id: "c1", project_id: "p1", command: "npm run test", check_type: "test", source: "fixtures/demo/package.json", confidence: 0.9, last_seen: "" }],
+      folderSnapshots: [{ id: "s1", project_id: "p1", folder_path: "C:/repo", source: "local-path", file_count: 1, tracked_extensions: [".md"], summary: "", files: [], timestamp: "" }]
+    }, {});
+
+    expect(output.summary).toContain("Continuity QA");
+    expect(output.findings.some((finding) => finding.title.includes("oversized scan events"))).toBe(true);
+    expect(output.findings.some((finding) => finding.title.includes("fixture checks"))).toBe(true);
   });
 });

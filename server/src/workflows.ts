@@ -8,6 +8,7 @@ import type {
   WorkflowModuleDefinition,
   WorkflowOutput
 } from "../../shared/types";
+import { workflowEvidenceMeaning } from "../../shared/readability";
 
 const auditLanes: WorkflowAuditLane[] = ["general", "ui-continuity", "identity-drift", "dataset-readiness", "packaging-runtime", "memory-retrieval", "safety-authority"];
 
@@ -51,6 +52,16 @@ export const workflowModules: WorkflowModuleDefinition[] = [
     output_type: "review-report",
     risk_level: "high",
     review_required: true
+  },
+  {
+    id: "continuity-qa",
+    name: "Continuity QA",
+    purpose: "Inspect Continuity Layer memory itself for floods, stale summaries, noisy drafts, duplicate source memory, stale health, and save/review issues.",
+    trigger_type: "manual",
+    required_context: ["project memory, snapshots, health, checks, and workflow history"],
+    output_type: "review-report",
+    risk_level: "medium",
+    review_required: true
   }
 ];
 
@@ -76,6 +87,7 @@ export function runWorkflowModule(moduleId: string, overview: ProjectOverview, i
   if (moduleId === "doc-writer") return runDocWriter(input);
   if (moduleId === "refactor-tracker") return runRefactorTracker(overview);
   if (moduleId === "systems-auditor") return runSystemsAuditor(overview, input);
+  if (moduleId === "continuity-qa") return runContinuityQa(overview);
   throw new Error(`Unknown workflow module: ${moduleId}`);
 }
 
@@ -287,16 +299,21 @@ function runSystemsAuditor(overview: ProjectOverview, input: WorkflowRunInput): 
     }));
   }
 
-  if (/TODO|FIXME|blocked|unresolved|contradiction|drift/i.test(grounding)) {
+  const continuityEvidence = evidenceLines(grounding, /(TODO|FIXME|blocked|unresolved|contradiction|drift)/i)
+    .filter((line) => !isUiOnlyContinuityLabel(line));
+  const hasBlockerEvidence = continuityEvidence.some((line) => /TODO|FIXME|blocked task|status:\s*blocked|blocker|validation.*(fail|error)|fail|error|regression|crash|contradiction|drift warning|explicit drift/i.test(line));
+  const hasContinuityEvidence = continuityEvidence.length > 0;
+
+  if (hasContinuityEvidence) {
     findings.push(auditFinding({
       title: "Open continuity or drift signal needs review",
       category: "drift",
-      severity: /blocked|contradiction/i.test(grounding) ? 3 : 2,
+      severity: hasBlockerEvidence ? 3 : 2,
       description: "The audit found unresolved, blocked, contradiction, drift, TODO, or FIXME language in the grounded context.",
-      evidence: evidenceLines(grounding, /(TODO|FIXME|blocked|unresolved|contradiction|drift)/i),
+      evidence: continuityEvidence,
       recommendation: "Classify this as either a current blocker or an intentional tracked branch before implementation continues.",
       evidence_grade: validationReport ? "confirmed" : "suspected",
-      stability_impact: /blocked|contradiction/i.test(grounding) ? "blocks-current-stability" : "future-hardening",
+      stability_impact: hasBlockerEvidence ? "blocks-current-stability" : "future-hardening",
       suggested_verification: suggestedVerification,
       already_covered_by: coveredBy,
       lane
@@ -363,6 +380,110 @@ function runSystemsAuditor(overview: ProjectOverview, input: WorkflowRunInput): 
   };
 }
 
+function runContinuityQa(overview: ProjectOverview): WorkflowOutput {
+  const findings: WorkflowFinding[] = [];
+  const oversizedEvents = overview.events.filter((event) => event.summary.length > 2400 && /Folder snapshot from /.test(event.summary));
+  const noisyDrafts = overview.pendingDrafts.filter((draft) => JSON.stringify(draft.payload).length > 3500 || /Folder snapshot from /.test(draft.payload.projectSummary ?? ""));
+  const fixtureChecks = overview.checks.filter((check) => /^fixtures?\//i.test(check.source) && !/(^|[\\/])fixtures?([\\/]|$)/i.test(overview.folderSnapshots[0]?.folder_path ?? ""));
+  const legacyHealth = overview.latestHealthReport && overview.latestHealthReport.health_model_version !== "health-v2";
+  const pendingPressure = overview.pendingDrafts.length + overview.folderSnapshots.length > 14;
+  const rootReadmeAccepted = overview.sourceMemory.some((source) => source.status === "active" && source.source_paths.some((sourcePath) => /(^|\/)readme\.md$/i.test(sourcePath)));
+  const validationClutter = overview.checks.length > 8 && !overview.validationSummary;
+
+  if (oversizedEvents.length) {
+    findings.push(finding(
+      "Active timeline contains oversized scan events",
+      "maintainability",
+      3,
+      "Some folder scan events still contain large excerpt payloads, which can flood Memory, packets, and audit grounding.",
+      oversizedEvents.slice(0, 3).map((event) => `${event.id}: ${event.summary.length} characters from ${event.source}`),
+      "Use Memory Repair Preview to soft-archive oversized scan events while preserving folder snapshots."
+    ));
+  }
+  if (noisyDrafts.length) {
+    findings.push(finding(
+      "Pending drafts include noisy scan-derived payloads",
+      "maintainability",
+      2,
+      "Large extraction drafts make review feel broken and can bury useful source summaries.",
+      noisyDrafts.slice(0, 3).map((draft) => `${draft.id}: ${JSON.stringify(draft.payload).length} characters`),
+      "Dismiss noisy drafts and rely on compact scan summaries plus source-memory review."
+    ));
+  }
+  if (fixtureChecks.length) {
+    findings.push(finding(
+      "Nested fixture checks are active for the root project",
+      "drift",
+      2,
+      "Detected checks from nested fixtures can make the project look like the fixture instead of the tracked root.",
+      fixtureChecks.slice(0, 5).map((check) => `${check.command} from ${check.source}`),
+      "Archive fixture-derived checks and rescan the root so root package/config evidence wins."
+    ));
+  }
+  if (legacyHealth) {
+    findings.push(finding(
+      "Latest health report is stale",
+      "maintainability",
+      1,
+      "The latest health report was generated by an older or missing scoring model.",
+      [`Model: ${overview.latestHealthReport?.health_model_version ?? "legacy"}`],
+      "Generate a fresh health-v2 report after memory repair."
+    ));
+  }
+  if (validationClutter) {
+    findings.push(finding(
+      "Validation checks need consolidation",
+      "maintainability",
+      2,
+      "Many raw checks are active but no consolidated validation summary is present.",
+      overview.checks.slice(0, 5).map((check) => `${check.command} from ${check.source}`),
+      "Refresh validation so Memory and packets use one compact verification summary."
+    ));
+  }
+  if (!rootReadmeAccepted && overview.folderSnapshots.length) {
+    findings.push(finding(
+      "Root documentation summary is not accepted into active source memory",
+      "docs",
+      1,
+      "The project has tracked snapshots, but no active root README source summary is currently shaping context.",
+      ["No active source memory record points at a root README.md."],
+      "Accept the root README/source summary after confirming it describes this project."
+    ));
+  }
+  if (pendingPressure) {
+    findings.push(finding(
+      "Review queue may be too crowded",
+      "maintainability",
+      1,
+      "The project has enough pending drafts/snapshots that useful memory may be hard to find.",
+      [`Pending drafts: ${overview.pendingDrafts.length}; snapshots: ${overview.folderSnapshots.length}`],
+      "Dismiss noisy drafts, accept useful source summaries, and archive stale memory before deeper audits."
+    ));
+  }
+  if (!findings.length) {
+    findings.push(finding(
+      "Continuity memory looks stable",
+      "maintainability",
+      1,
+      "No obvious memory flood, stale health, fixture-check drift, or review queue pressure was detected.",
+      ["Continuity QA reviewed active events, pending drafts, checks, source memory, snapshots, and latest health."],
+      "Keep running Continuity QA after large scans or before packaging/release."
+    ));
+  }
+
+  return {
+    ...output("Continuity QA completed as memory-quality guidance pending review.", findings, "Continuity QA recorded a memory stability review."),
+    executive_verdict: findings.some((item) => item.severity >= 3)
+      ? "Memory repair is recommended before relying on packets or audit output."
+      : "No blocker-grade memory flood found. Review lower-priority cleanup items as needed.",
+    patch_priority_order: findings
+      .filter((item) => item.severity >= 2)
+      .sort((a, b) => b.severity - a.severity)
+      .map((item, index) => `${index + 1}. ${item.title} — ${item.recommendation}`),
+    engineer_appendix: findings.map((item) => `${item.title}\nEvidence: ${item.evidence.join("; ")}\nRecommendation: ${item.recommendation}`).join("\n\n")
+  };
+}
+
 function output(summary: string, findings: WorkflowFinding[], eventSummary: string): WorkflowOutput {
   return {
     summary,
@@ -399,11 +520,32 @@ function finding(
   evidence: string[],
   recommendation: string
 ): WorkflowFinding {
-  return { title, category, severity, description, evidence, recommendation };
+  const item = { title, category, severity, description, evidence, recommendation };
+  return { ...item, result_meaning: workflowEvidenceMeaning(item) };
 }
 
 function auditFinding(item: WorkflowFinding): WorkflowFinding {
-  return item;
+  const enriched: WorkflowFinding = {
+    ...item,
+    evidence_grade: item.evidence_grade ?? "suspected",
+    stability_impact: item.stability_impact ?? (item.severity >= 3 ? "blocks-current-stability" : "future-hardening"),
+    suggested_verification: item.suggested_verification ?? "Run the strongest detected validation command for this project.",
+    already_covered_by: item.already_covered_by ?? []
+  };
+  return { ...enriched, result_meaning: workflowEvidenceMeaning(enriched) };
+}
+
+function isUiOnlyContinuityLabel(line: string) {
+  const cleaned = line
+    .replace(/<[^>]+>/g, " ")
+    .replace(/className="[^"]*"/g, " ")
+    .replace(/\{[^}]*\}/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (/Metric label="?(Drift|Blocked|Contradictions)"?/i.test(line)) return true;
+  if (/health report.*active memory.*checks.*snapshots.*tasks.*branches.*drift/i.test(cleaned)) return true;
+  if (/^(Drift|Blocked|Contradictions|Project Health)$/i.test(cleaned)) return true;
+  return false;
 }
 
 function authorityChecklistFindings(

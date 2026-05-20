@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createContinuityPacket, relevantDecisions } from "../server/src/continuity";
+import { continuityExplanation, driftExplanation, validationExplanation, workflowEvidenceMeaning } from "../shared/readability";
 import type { ProjectOverview } from "../shared/types";
 
 function overview(): ProjectOverview {
@@ -53,7 +54,8 @@ function overview(): ProjectOverview {
     folderSnapshots: [],
     checks: [{ id: "c1", project_id: "p1", command: "npm test", check_type: "test", source: "package.json", confidence: 0.95, last_seen: "" }],
     signals: [{ id: "s1", project_id: "p1", signal_type: "stability-risk", label: "Blocked task present", description: "A blocked task needs review.", severity: 2, source: "test", timestamp: "" }],
-    workflowRuns: []
+    workflowRuns: [],
+    sourceMemory: []
   };
 }
 
@@ -65,6 +67,8 @@ describe("continuity packets", () => {
     expect(small.recent_changes.length).toBeLessThan(large.recent_changes.length);
     expect(small.detected_checks[0].command).toBe("npm test");
     expect(small.recommended_next_review).toContain("blocked task");
+    expect(small.health_interpretation).toContain("No health report");
+    expect(small.validation_interpretation).toContain("No validation summary");
     expect(small.approximate_tokens).toBeGreaterThan(0);
   });
 
@@ -73,5 +77,15 @@ describe("continuity packets", () => {
 
     expect(result.decisions).toHaveLength(1);
     expect(result.decisions[0].relevance_score).toBeGreaterThan(1);
+  });
+
+  it("explains health, drift, validation, and workflow labels in plain English", () => {
+    expect(continuityExplanation(92)).toContain("Strong");
+    expect(continuityExplanation(55)).toContain("Fragile");
+    expect(driftExplanation(12)).toContain("Low drift");
+    expect(driftExplanation(82)).toContain("Serious drift");
+    expect(validationExplanation({ status: "needs-setup", primary_command: "", last_failure_summary: "" })).toContain("Needs setup");
+    expect(workflowEvidenceMeaning({ evidence_grade: "confirmed", stability_impact: "future-hardening", severity: 2 })).toContain("confirmed by evidence");
+    expect(workflowEvidenceMeaning({ evidence_grade: "suspected", stability_impact: "blocks-current-stability", severity: 3 })).toContain("block current stability");
   });
 });

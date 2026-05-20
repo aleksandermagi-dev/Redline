@@ -79,20 +79,27 @@ export function createSnapshotFromLocalPath(projectId: string, folderPath: strin
 }
 
 export function snapshotToUpdateNote(snapshot: FolderSnapshot) {
-  const fileLines = snapshot.files
+  const evidenceFiles = snapshot.files
     .filter((file) => file.kind === "text")
-    .slice(0, 18)
-    .map((file) => [`File: ${file.path}`, file.excerpt ? file.excerpt.trim() : "(empty or unreadable)", ""].join("\n"))
-    .join("\n");
+    .sort((a, b) => scanNotePriority(a.path) - scanNotePriority(b.path))
+    .slice(0, 8)
+    .map((file) => {
+      const firstLines = (file.excerpt ?? "")
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter(Boolean)
+        .slice(0, 3)
+        .join(" ");
+      return `- ${file.path}${firstLines ? `: ${trim(firstLines, 220)}` : ""}`;
+    });
   return [
     `Folder snapshot from ${snapshot.folder_path}`,
     `Source: ${snapshot.source}`,
     `Files visible: ${snapshot.file_count}`,
     `Tracked extensions: ${snapshot.tracked_extensions.join(", ") || "none"}`,
-    "",
     snapshot.summary,
-    "",
-    fileLines
+    evidenceFiles.length ? `Priority evidence files:\n${evidenceFiles.join("\n")}` : "No text evidence files were available.",
+    "Full file excerpts are stored in the folder snapshot/source memory records, not this active timeline note."
   ].join("\n").trim();
 }
 
@@ -161,6 +168,20 @@ function hasIgnoredPathSegment(filePath: string) {
 function isIgnoredPathPart(part: string) {
   const lower = part.toLowerCase();
   return ignoredDirs.has(lower) || (lower.startsWith(".") && lower !== ".github") || /^(debug logs?|logs?|tmp|temp|cache|caches)$/i.test(part.trim());
+}
+
+function scanNotePriority(filePath: string) {
+  const lower = filePath.toLowerCase();
+  const depth = lower.split(/[\\/]/).length;
+  if (/(^|\/)readme\.md$/.test(lower)) return depth;
+  if (/(package\.json|pyproject\.toml|cargo\.toml|requirements\.txt|tsconfig\.json)$/.test(lower)) return 10 + depth;
+  if (/docs?\//.test(lower) || /architecture|decision|adr|why|continuity|setup/.test(lower)) return 20 + depth;
+  if (/src\/|server\/|client\/|app\./.test(lower)) return 30 + depth;
+  return 80 + depth;
+}
+
+function trim(value: string, max: number) {
+  return value.length > max ? `${value.slice(0, max - 3)}...` : value;
 }
 
 function safeReadText(filePath: string) {

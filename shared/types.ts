@@ -1,7 +1,7 @@
 export type ProjectStatus = "active" | "paused" | "complete" | "abandoned";
 export type BranchStatus = "active" | "unresolved" | "abandoned" | "merged" | "paused";
 export type TaskStatus = "active" | "paused" | "blocked" | "complete" | "abandoned";
-export type MemoryRecordType = "event" | "decision" | "concept" | "branch" | "task" | "drift" | "snapshot" | "check" | "signal" | "workflow";
+export type MemoryRecordType = "event" | "decision" | "concept" | "branch" | "task" | "drift" | "snapshot" | "check" | "signal" | "workflow" | "source" | "validation";
 
 export interface ArchiveMeta {
   archived_at?: string;
@@ -118,6 +118,26 @@ export interface ProjectHealthReport {
   summary: string;
   recommendations: string[];
   timestamp: string;
+  health_model_version?: string;
+  health_interpretation?: string;
+  drift_interpretation?: string;
+  result_meaning?: string;
+}
+
+export type SourceMemoryKind = "markdown" | "json-group" | "json" | "text";
+
+export interface SourceMemoryRecord extends ArchiveMeta {
+  id: string;
+  project_id: string;
+  source_kind: SourceMemoryKind;
+  title: string;
+  summary: string;
+  source_paths: string[];
+  status: "pending" | "active";
+  provenance_snapshot_id?: string;
+  provenance_extraction_run_id?: string;
+  created_at: string;
+  updated_at: string;
 }
 
 export interface FolderSnapshotFile {
@@ -158,6 +178,20 @@ export interface ProjectCheck extends ArchiveMeta {
   last_seen: string;
 }
 
+export type ProjectValidationStatus = "unknown" | "passing" | "failing" | "stale" | "needs-setup";
+
+export interface ProjectValidationSummary extends ArchiveMeta {
+  id: string;
+  project_id: string;
+  status: ProjectValidationStatus;
+  primary_command: string;
+  detected_commands: Array<Pick<ProjectCheck, "command" | "check_type" | "source" | "confidence">>;
+  last_failure_summary: string;
+  source: string;
+  updated_at: string;
+  validation_interpretation?: string;
+}
+
 export interface ProjectSignal extends ArchiveMeta {
   id: string;
   project_id: string;
@@ -188,6 +222,7 @@ export interface ProjectDiscoveryWarning {
   code: "generated-folders-skipped" | "low-confidence-scan" | "no-strong-project-root" | "mostly-generated-output" | "unreadable-files-skipped" | "no-candidates";
   message: string;
   severity: "info" | "warning";
+  warning_explanation?: string;
 }
 
 export interface ProjectDiscoveryScanResult {
@@ -220,6 +255,10 @@ export interface ContinuityPacket {
   unresolved_branches: Pick<BranchRecord, "id" | "branch_name" | "status" | "current_summary" | "timestamp">[];
   active_tasks: Pick<TaskRecord, "id" | "task" | "status" | "priority" | "blocker_reason" | "updated_at">[];
   detected_checks: Pick<ProjectCheck, "id" | "command" | "check_type" | "source" | "confidence">[];
+  validation_summary?: Pick<ProjectValidationSummary, "status" | "primary_command" | "last_failure_summary" | "updated_at">;
+  health_interpretation?: string;
+  drift_interpretation?: string;
+  validation_interpretation?: string;
   drift_and_stability_risks: Array<{
     id: string;
     kind: "drift" | "signal";
@@ -233,6 +272,7 @@ export interface ContinuityPacket {
     event_count: number;
     decision_count: number;
     folder_snapshot_count: number;
+    source_memory_count?: number;
     archived_memory_count?: number;
     latest_event_timestamp?: string;
     latest_snapshot_timestamp?: string;
@@ -242,12 +282,12 @@ export interface ContinuityPacket {
 
 export interface MemoryItem {
   id: string;
-  type: MemoryRecordType;
+  type: MemoryRecordType | "draft";
   title: string;
   body: string;
   source: string;
   timestamp: string;
-  status: "active" | "pending" | "archived";
+  status: "active" | "pending" | "archived" | "dismissed";
   archived_at?: string;
   archived_reason?: string;
   provenance?: string;
@@ -265,6 +305,13 @@ export interface ProjectMemory {
     archived: number;
     sources: number;
   };
+  groups?: {
+    core: MemoryItem[];
+    source: MemoryItem[];
+    operational: MemoryItem[];
+    pending: MemoryItem[];
+    archived: MemoryItem[];
+  };
 }
 
 export interface RecentChangesSummary {
@@ -275,6 +322,36 @@ export interface RecentChangesSummary {
 export interface RelevantDecisionResult {
   topic: string;
   decisions: Array<DecisionRecord & { relevance_score: number }>;
+}
+
+export interface DecisionReviewSuggestion {
+  draft_id: string;
+  run_id: string;
+  event_id: string;
+  decision_index: number;
+  issue_key: string;
+  issue_title: string;
+  decision: ExtractionDraftPayload["decisions"][number];
+  source: string;
+  created_at: string;
+  review_status: "pending" | "approved" | "dismissed";
+  reviewed_at?: string;
+  review_reason?: string;
+}
+
+export interface DecisionReviewGroup {
+  issue_key: string;
+  issue_title: string;
+  suggestions: DecisionReviewSuggestion[];
+}
+
+export interface DecisionReviewState {
+  project_id: string;
+  generated_at: string;
+  accepted_decision_count: number;
+  pending_decision_count: number;
+  dismissed_decision_count: number;
+  groups: DecisionReviewGroup[];
 }
 
 export interface BenchmarkProfile {
@@ -320,6 +397,7 @@ export interface WorkflowFinding {
   already_covered_by?: string[];
   audit_memory_status?: WorkflowAuditMemoryStatus;
   lane?: WorkflowAuditLane;
+  result_meaning?: string;
 }
 
 export interface WorkflowOutput {
@@ -373,7 +451,7 @@ export interface ExtractionRun {
   id: string;
   project_id: string;
   event_id: string;
-  status: "draft" | "accepted";
+  status: "draft" | "accepted" | "dismissed";
   provider: string;
   created_at: string;
 }
@@ -385,7 +463,34 @@ export interface ExtractionDraft {
   event_id: string;
   payload: ExtractionDraftPayload;
   accepted_at?: string;
+  dismissed_at?: string;
+  dismissed_reason?: string;
   created_at: string;
+}
+
+export interface MemoryRepairAction {
+  id: string;
+  action_type: "archive-event" | "dismiss-draft" | "archive-source" | "archive-check" | "archive-branch" | "archive-task" | "archive-drift" | "rebuild-summary" | "refresh-validation";
+  title: string;
+  description: string;
+  record_type?: MemoryItem["type"];
+  record_id?: string;
+  severity: "info" | "warning" | "strong";
+  preview_value?: string;
+}
+
+export interface MemoryRepairPreview {
+  project_id: string;
+  generated_at: string;
+  actions: MemoryRepairAction[];
+  summary: string;
+}
+
+export interface MemoryRepairResult {
+  project_id: string;
+  applied_at: string;
+  applied_actions: MemoryRepairAction[];
+  memory: ProjectMemory;
 }
 
 export interface ProjectOverview {
@@ -400,7 +505,9 @@ export interface ProjectOverview {
   pendingDrafts: ExtractionDraft[];
   folderSnapshots: FolderSnapshot[];
   checks: ProjectCheck[];
+  validationSummary?: ProjectValidationSummary;
   signals: ProjectSignal[];
   workflowRuns: WorkflowRun[];
+  sourceMemory: SourceMemoryRecord[];
   archived_memory_count?: number;
 }

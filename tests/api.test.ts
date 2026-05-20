@@ -52,10 +52,64 @@ describe("project continuity api", () => {
 
     const health = await request(app).post(`/api/projects/${projectId}/reports/health`).send({}).expect(201);
     expect(health.body.summary).toContain("Azari Tendril Reach");
+    expect(health.body.health_interpretation).toContain("Continuity Layer");
+    expect(health.body.drift_interpretation).toContain("drift");
 
     const markdown = await request(app).get(`/api/projects/${projectId}/export?format=markdown`).expect(200);
     expect(markdown.text).toContain("# Azari Tendril Reach");
+    expect(markdown.text).toContain("How To Read This Report");
     expect(markdown.text).toContain("review-before-accept");
+  });
+
+  it("reviews decisions individually without accepting unrelated draft sections", async () => {
+    const app = testApp();
+    const created = await request(app).post("/api/projects").send({ name: "Decision Review Demo" }).expect(201);
+    const projectId = created.body.id;
+    const update = await request(app)
+      .post(`/api/projects/${projectId}/updates`)
+      .send({
+        note: [
+          "Goal: teach the continuity layer why choices were made.",
+          "Decision: keep decisions review-safe because rationale should be approved deliberately.",
+          "Decision: do not auto-accept tasks because execution artifacts are separate from why memory.",
+          "Task: verify decision review.",
+          "Branch: explore richer issue grouping later."
+        ].join("\n")
+      })
+      .expect(201);
+
+    const review = await request(app).get(`/api/projects/${projectId}/decision-review`).expect(200);
+    expect(review.body.pending_decision_count).toBeGreaterThanOrEqual(2);
+    expect(review.body.groups.length).toBeGreaterThan(0);
+
+    const suggestions = review.body.groups.flatMap((group: { suggestions: unknown[] }) => group.suggestions) as Array<{ draft_id: string; decision_index: number }>;
+    const first = suggestions[0];
+    await request(app).post(`/api/projects/${projectId}/decision-review/${first.draft_id}/${first.decision_index}/approve`).send({}).expect(200);
+    for (const suggestion of suggestions.slice(1)) {
+      await request(app).post(`/api/projects/${projectId}/decision-review/${suggestion.draft_id}/${suggestion.decision_index}/dismiss`).send({ reason: "This is not project rationale." }).expect(200);
+    }
+
+    const overviewAfterReview = await request(app).get(`/api/projects/${projectId}/overview`).expect(200);
+    expect(overviewAfterReview.body.decisions).toHaveLength(1);
+    expect(overviewAfterReview.body.tasks).toHaveLength(0);
+    expect(overviewAfterReview.body.branches).toHaveLength(0);
+
+    const afterReview = await request(app).get(`/api/projects/${projectId}/decision-review`).expect(200);
+    expect(afterReview.body.pending_decision_count).toBe(0);
+    expect(afterReview.body.dismissed_decision_count).toBe(suggestions.length - 1);
+
+    await request(app).post(`/api/projects/${projectId}/extractions/${update.body.draft.run_id}/accept`).send({}).expect(200);
+    const overviewAfterDraftAccept = await request(app).get(`/api/projects/${projectId}/overview`).expect(200);
+    expect(overviewAfterDraftAccept.body.decisions).toHaveLength(1);
+    expect(overviewAfterDraftAccept.body.tasks.length).toBeGreaterThan(0);
+    expect(overviewAfterDraftAccept.body.branches.length).toBeGreaterThan(0);
+
+    const packet = await request(app).get(`/api/projects/${projectId}/context-packet?budget=small`).expect(200);
+    expect(packet.body.active_decisions.some((decision: { decision: string }) => decision.decision.includes("review-safe"))).toBe(true);
+    expect(packet.body.active_decisions.some((decision: { decision: string }) => decision.decision.includes("do not auto-accept tasks"))).toBe(false);
+    expect(packet.body.validation_interpretation).toBeDefined();
+
+    await request(app).post(`/api/projects/${projectId}/decision-review/not-real/0/approve`).send({}).expect(404);
   });
 
   it("deletes a project and cascades continuity memory without touching source files", async () => {
@@ -97,6 +151,12 @@ describe("project continuity api", () => {
     const overview = await request(app).get(`/api/projects/${projectId}/overview`).expect(200);
     expect(overview.body.folderSnapshots).toHaveLength(1);
     expect(overview.body.pendingDrafts).toHaveLength(1);
+
+    const memory = await request(app).get(`/api/projects/${projectId}/memory`).expect(200);
+    const sourceDraft = memory.body.pending.find((item: { type: string }) => item.type === "source");
+    expect(sourceDraft).toBeDefined();
+    const accepted = await request(app).post(`/api/projects/${projectId}/memory/source/${sourceDraft.id}/accept`).send({}).expect(200);
+    expect(accepted.body.groups.source.some((item: { id: string; type: string }) => item.id === sourceDraft.id && item.type === "source")).toBe(true);
   });
 
   it("creates a project from a selected file with summary, checks, signals, and a draft", async () => {
@@ -134,6 +194,7 @@ describe("project continuity api", () => {
     expect(scan.body.candidates.length).toBeGreaterThan(0);
     expect(scan.body.warnings).toBeDefined();
     expect(scan.body.scanned_at).toBeDefined();
+    if (scan.body.warnings.length) expect(scan.body.warnings[0].warning_explanation).toBeDefined();
     expect(scan.body.candidates[0].detection_reasons).toContain("README found");
     expect(scan.body.candidates[0].detected_checks.some((check: { command: string }) => check.command === "npm run test")).toBe(true);
 
@@ -142,9 +203,54 @@ describe("project continuity api", () => {
     expect(overview.body.decisions).toHaveLength(0);
     expect(overview.body.pendingDrafts).toHaveLength(1);
     expect(overview.body.checks.length).toBeGreaterThan(0);
+    expect(overview.body.validationSummary.primary_command).toBe("npm run test");
+    expect(overview.body.sourceMemory).toHaveLength(0);
+
+    const memory = await request(app).get(`/api/projects/${tracked.body.project.id}/memory`).expect(200);
+    expect(memory.body.pending.some((item: { type: string }) => item.type === "source")).toBe(true);
 
     const markdown = await request(app).get(`/api/projects/${tracked.body.project.id}/export?format=markdown`).expect(200);
-    expect(markdown.text).toContain("Detected Checks");
+    expect(markdown.text).toContain("## Validation");
+  });
+
+  it("consolidates validation into a summary and keeps checks out of default active memory", async () => {
+    const app = testApp();
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "pca-validation-"));
+    tempRoots.push(root);
+    fs.writeFileSync(path.join(root, "README.md"), "Run npm test before release.");
+    fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({ scripts: { test: "vitest run", build: "tsc -p tsconfig.json", validate: "node tools/check.js" } }));
+    const created = await request(app).post("/api/projects").send({ name: "Validation Demo" }).expect(201);
+    const projectId = created.body.id;
+    await request(app).post(`/api/projects/${projectId}/folder-snapshots`).send({ folderPath: root }).expect(201);
+
+    const validation = await request(app).get(`/api/projects/${projectId}/validation`).expect(200);
+    expect(validation.body.primary_command).toBe("npm run validate");
+    expect(validation.body.detected_commands.length).toBeGreaterThan(1);
+
+    const refreshed = await request(app)
+      .post(`/api/projects/${projectId}/validation/refresh`)
+      .send({ status: "failing", failure: "npm run validate failed in smoke check.", source: "manual-qa" })
+      .expect(201);
+    expect(refreshed.body.status).toBe("failing");
+
+    const memory = await request(app).get(`/api/projects/${projectId}/memory`).expect(200);
+    expect(memory.body.active.some((item: { type: string }) => item.type === "check")).toBe(false);
+    expect(memory.body.groups.operational.some((item: { type: string }) => item.type === "check")).toBe(true);
+    expect(memory.body.groups.core.some((item: { type: string }) => item.type === "validation")).toBe(true);
+  });
+
+  it("marks legacy health reports stale and writes versioned health reports", async () => {
+    const app = testApp();
+    const created = await request(app).post("/api/projects").send({ name: "Health Version Demo" }).expect(201);
+    const projectId = created.body.id;
+    await request(app).post(`/api/projects/${projectId}/updates`).send({ note: "Decision: use current health scoring." }).expect(201);
+
+    const health = await request(app).post(`/api/projects/${projectId}/reports/health`).send({}).expect(201);
+    expect(health.body.health_model_version).toBe("health-v2");
+
+    const projects = await request(app).get("/api/projects").expect(200);
+    const project = projects.body.find((item: { id: string }) => item.id === projectId);
+    expect(project.health_score).toBe(health.body.continuity_score);
   });
 
   it("serves continuity packets, relevant decisions, recent changes, and draft-only agent updates", async () => {
@@ -190,7 +296,7 @@ describe("project continuity api", () => {
     await request(app).post(`/api/projects/${projectId}/folder-snapshots`).send({ folderPath: projectRoot }).expect(201);
 
     const modules = await request(app).get("/api/workflows/modules").expect(200);
-    expect(modules.body.map((module: { id: string }) => module.id)).toEqual(["pr-reviewer", "doc-writer", "refactor-tracker", "systems-auditor"]);
+    expect(modules.body.map((module: { id: string }) => module.id)).toEqual(["pr-reviewer", "doc-writer", "refactor-tracker", "systems-auditor", "continuity-qa"]);
     expect(modules.body.every((module: { review_required: boolean }) => module.review_required)).toBe(true);
 
     const missing = await request(app).post(`/api/projects/${projectId}/workflows/pr-reviewer/run`).send({}).expect(400);
@@ -326,6 +432,44 @@ describe("project continuity api", () => {
     expect(restored.body.active.some((item: { id: string }) => item.id === branch.id)).toBe(true);
 
     await request(app).post(`/api/projects/${projectId}/memory/branch/not-real/archive`).send({}).expect(404);
+  });
+
+  it("keeps scan memory compact and supports draft dismissal plus repair preview/apply", async () => {
+    const app = testApp();
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "pca-memory-repair-"));
+    tempRoots.push(root);
+    fs.mkdirSync(path.join(root, "fixtures", "trial"), { recursive: true });
+    fs.writeFileSync(path.join(root, "README.md"), "# Root Project\nGoal: root continuity should win.\nRun npm test.");
+    fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({ scripts: { test: "vitest run" } }));
+    fs.writeFileSync(path.join(root, "fixtures", "trial", "README.md"), "# Azari Continuity Trial\nSynthetic fixture docs.");
+    fs.writeFileSync(path.join(root, "fixtures", "trial", "package.json"), JSON.stringify({ scripts: { system_sweep: "node sweep.js" } }));
+
+    const created = await request(app).post("/api/projects").send({ name: "Memory Repair Demo" }).expect(201);
+    const projectId = created.body.id;
+    const snapshot = await request(app).post(`/api/projects/${projectId}/folder-snapshots`).send({ folderPath: root }).expect(201);
+
+    expect(snapshot.body.event.summary.length).toBeLessThan(1800);
+    expect(snapshot.body.event.summary).toContain("Full file excerpts are stored");
+
+    const memory = await request(app).get(`/api/projects/${projectId}/memory`).expect(200);
+    const pendingDraft = memory.body.pending.find((item: { type: string }) => item.type === "draft");
+    expect(pendingDraft).toBeDefined();
+    expect(memory.body.pending.some((item: { type: string; source: string }) => item.type === "source" && item.source.includes("fixtures/"))).toBe(false);
+
+    await request(app).post(`/api/projects/${projectId}/drafts/${pendingDraft.id}/dismiss`).send({ reason: "Noisy scan draft." }).expect(200);
+    const overview = await request(app).get(`/api/projects/${projectId}/overview`).expect(200);
+    expect(overview.body.pendingDrafts).toHaveLength(0);
+
+    const qa = await request(app).post(`/api/projects/${projectId}/workflows/continuity-qa/run`).send({}).expect(201);
+    expect(qa.body.output.summary).toContain("Continuity QA");
+
+    const preview = await request(app).get(`/api/projects/${projectId}/memory/repair-preview`).expect(200);
+    expect(preview.body.actions).toBeDefined();
+    const afterPreview = await request(app).get(`/api/projects/${projectId}/memory`).expect(200);
+    expect(afterPreview.body.archived.some((item: { id: string }) => item.id === pendingDraft.id)).toBe(true);
+
+    const applied = await request(app).post(`/api/projects/${projectId}/memory/repair-apply`).send({}).expect(200);
+    expect(applied.body.applied_actions).toBeDefined();
   });
 
   it("exposes the Azari Continuity Trial benchmark profile", async () => {

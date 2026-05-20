@@ -35,6 +35,7 @@ Create project body:
 | `POST` | `/api/projects/:id/updates` | Add a manual update and create an advisory extraction draft. |
 | `POST` | `/api/projects/:id/agent-updates` | Agent/client update; creates a draft and requires review. |
 | `POST` | `/api/projects/:id/extractions/:runId/accept` | Accept selected draft sections into durable memory. |
+| `POST` | `/api/projects/:id/drafts/:draftId/dismiss` | Dismiss a noisy pending extraction draft without accepting it. |
 
 Agent update body:
 
@@ -44,6 +45,26 @@ Agent update body:
   "source": "azari-plugin-prototype"
 }
 ```
+
+## Decision Review
+
+Decision Review is the why-layer approval surface. It lets users approve or dismiss individual decision suggestions without accepting the entire extraction draft.
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| `GET` | `/api/projects/:id/decision-review` | Get pending decision suggestions grouped by issue/topic. |
+| `POST` | `/api/projects/:id/decision-review/:draftId/:decisionIndex/approve` | Approve one suggested decision into durable decision memory. |
+| `POST` | `/api/projects/:id/decision-review/:draftId/:decisionIndex/dismiss` | Dismiss one suggested decision with an optional reason. |
+
+Dismiss body:
+
+```json
+{
+  "reason": "This was not an actual project rationale."
+}
+```
+
+Approving a decision creates exactly one `decision_records` row with rationale, constraints, tradeoffs, alternatives, failed paths, reversal conditions, confidence, and provenance. Dismissing a decision preserves the rejection history, but the suggestion is excluded from active decision memory and continuity packets. This tab does not accept tasks, branches, concepts, drift warnings, or summary updates.
 
 ## File And Folder Import
 
@@ -110,10 +131,12 @@ Warnings are advisory. Users can still track candidates after reviewing evidence
 | `GET` | `/api/projects/:id/health` | Get latest health report. |
 | `POST` | `/api/projects/:id/reports/health` | Generate a new health report. |
 | `GET` | `/api/projects/:id/checks` | Get detected checks. |
+| `GET` | `/api/projects/:id/validation` | Get the consolidated validation summary. |
+| `POST` | `/api/projects/:id/validation/refresh` | Rebuild validation memory from detected checks or a supplied status/failure. |
 | `GET` | `/api/projects/:id/export?format=markdown` | Export a Markdown report. |
 | `GET` | `/api/projects/:id/export?format=json` | Export full JSON overview. |
 
-Detected checks are recommendations only. The app does not run discovered commands automatically.
+Detected checks are recommendations only. The app does not run discovered commands automatically. Validation summary consolidates repeated checks into one project verification record for the Validation tab, packets, and exports.
 
 ## Continuity Packets
 
@@ -134,8 +157,19 @@ Continuity packets include project state, recent changes, active decisions, unre
 | `GET` | `/api/projects/:id/memory` | Get grouped active, pending, and archived memory. |
 | `POST` | `/api/projects/:id/memory/:type/:recordId/archive` | Soft archive one memory record with an optional reason. |
 | `POST` | `/api/projects/:id/memory/:type/:recordId/restore` | Restore one archived memory record to active memory. |
+| `POST` | `/api/projects/:id/memory/source/:recordId/accept` | Accept a pending source summary into active memory. |
+| `GET` | `/api/projects/:id/memory/repair-preview` | Preview safe SQLite-only memory cleanup actions. |
+| `POST` | `/api/projects/:id/memory/repair-apply` | Apply the reviewed memory repair actions. |
 
-Supported memory types are `event`, `decision`, `concept`, `branch`, `task`, `drift`, `snapshot`, `check`, `signal`, and `workflow`.
+Supported memory types are `event`, `decision`, `concept`, `branch`, `task`, `drift`, `snapshot`, `check`, `signal`, `workflow`, `source`, and `validation`.
+
+Source memory is created from scanned Markdown summaries and similar JSON groups. It starts as pending memory so users can review summaries before they shape active packets or exports.
+
+Memory responses may include grouped sections: `core`, `source`, `operational`, `pending`, and `archived`. The default UI emphasizes core memory and source summaries while keeping checks, signals, and snapshots available as operational evidence.
+
+Extraction drafts can be dismissed when a scan creates noisy or outdated suggestions. Dismissed drafts are preserved in archived memory, but they no longer appear in pending review, packets, health scoring, or workflow grounding.
+
+Memory repair preview/apply is review-safe. It may soft-archive oversized scan events, dismiss noisy scan drafts, archive duplicate or fixture-derived source/check records, and rebuild stale fixture-derived summaries from root-priority source memory. It only changes Continuity Layer SQLite memory.
 
 Archive body:
 
@@ -160,6 +194,7 @@ npm run continuity -- recent --project "Project name"
 npm run continuity -- decisions --project "Project name" --topic "workflow modules"
 npm run continuity -- checks --project "Project name"
 npm run continuity -- health --project "Project name"
+npm run continuity -- memory --project "Project name"
 npm run continuity -- update --project "Project name" --note "Update text" --source codex
 ```
 
@@ -178,9 +213,11 @@ MCP tools:
 - `get_recent_changes`
 - `get_relevant_decisions`
 - `get_detected_checks`
+- `get_health_report`
+- `get_project_memory`
 - `record_project_update`
 
-`record_project_update` calls `/agent-updates`, creates a pending draft, and never accepts durable memory automatically. No CLI or MCP command mutates imported project files.
+`get_project_memory` and `get_health_report` are read-only. `record_project_update` calls `/agent-updates`, creates a pending draft, and never accepts durable memory automatically. No CLI or MCP command mutates imported project files.
 
 ## Workflow Modules
 
@@ -200,6 +237,9 @@ Built-in module ids:
 - `doc-writer`
 - `refactor-tracker`
 - `systems-auditor`
+- `continuity-qa`
+
+`continuity-qa` inspects Continuity Layer memory itself for floods, stale summaries, duplicate source memory, fixture-derived checks, stale health, and crowded review queues. It produces advisory findings and pairs with the memory repair preview/apply endpoints.
 
 Run PR Reviewer:
 

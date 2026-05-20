@@ -61,6 +61,11 @@ export async function getHealthReport(projectRef) {
   return api(`/api/projects/${encodeURIComponent(project.id)}/health`);
 }
 
+export async function getProjectMemory(projectRef) {
+  const project = await resolveProject(projectRef);
+  return api(`/api/projects/${encodeURIComponent(project.id)}/memory`);
+}
+
 export async function recordProjectUpdate(projectRef, note, source = "agent") {
   if (!note?.trim()) throw new Error("Update note is required.");
   const project = await resolveProject(projectRef);

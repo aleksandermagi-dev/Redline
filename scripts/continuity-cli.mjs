@@ -3,6 +3,7 @@ import {
   compactJson,
   getContextPacket,
   getDetectedChecks,
+  getProjectMemory,
   getHealthReport,
   getRecentChanges,
   getRelevantDecisions,
@@ -41,6 +42,7 @@ function help() {
     "  continuity decisions --project <id-or-name> --topic <text>",
     "  continuity checks --project <id-or-name>",
     "  continuity health --project <id-or-name>",
+    "  continuity memory --project <id-or-name>",
     "  continuity update --project <id-or-name> --note <text> --source <agent-name>",
     "",
     "Environment:",
@@ -63,6 +65,7 @@ async function main() {
   else if (command === "decisions") output = await getRelevantDecisions(args.project, args.topic ?? "");
   else if (command === "checks") output = await getDetectedChecks(args.project);
   else if (command === "health") output = await getHealthReport(args.project);
+  else if (command === "memory") output = await getProjectMemory(args.project);
   else if (command === "update") output = await recordProjectUpdate(args.project, args.note, args.source ?? "agent-cli");
   else throw new Error(`Unknown command: ${command}`);
 
