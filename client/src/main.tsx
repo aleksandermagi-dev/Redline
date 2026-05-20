@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import type { BenchmarkProfile, ContinuityPacket, DecisionReviewState, DecisionReviewSuggestion, ExtractionDraft, MemoryItem, MemoryRecordType, MemoryRepairPreview, MemoryRepairResult, Project, ProjectCandidate, ProjectCheck, ProjectDiscoveryScanResult, ProjectDiscoveryWarning, ProjectImportResult, ProjectMemory, ProjectOverview, ProjectValidationSummary, WorkflowAuditLane, WorkflowAuditPreset, WorkflowModuleDefinition, WorkflowRun } from "../../shared/types";
 import { continuityExplanation, driftExplanation, validationExplanation, workflowEvidenceMeaning } from "../../shared/readability";
+import { normalizeStringList } from "../../shared/listNormalization";
 import { api, chooseNativeProjectFolder, isTauriRuntime } from "./dataClient";
 import { browserFileToPayload, prepareBrowserFolderPayload, selectedFolderName } from "./filePayload";
 import "./styles.css";
@@ -753,54 +754,56 @@ function App() {
               {tabs.map((tab) => <button className={activeTab === tab ? "active" : ""} key={tab} onClick={() => setActiveTab(tab)}>{tab}</button>)}
             </nav>
 
-            <TabContent
-              tab={activeTab}
-              overview={overview}
-              memory={memory}
-              decisionReview={decisionReview}
-              onApproveDecision={approveDecisionSuggestion}
-              onDismissDecision={dismissDecisionSuggestion}
-              onGenerateHealth={generateHealth}
-              onRefreshValidation={refreshValidation}
-              onScanLocalPath={scanLocalPath}
-              onUploadBrowserFolder={uploadBrowserFolder}
-              folderPath={folderPath}
-              setFolderPath={setFolderPath}
-              folderSelectionStatus={folderSelectionStatus}
-              workflowModules={workflowModules}
-              selectedWorkflow={selectedWorkflow}
-              setSelectedWorkflow={setSelectedWorkflow}
-              workflowInput={workflowInput}
-              setWorkflowInput={setWorkflowInput}
-              workflowValidationReport={workflowValidationReport}
-              setWorkflowValidationReport={setWorkflowValidationReport}
-              workflowLane={workflowLane}
-              setWorkflowLane={setWorkflowLane}
-              workflowPreset={workflowPreset}
-              setWorkflowPreset={setWorkflowPreset}
-              workflowStatus={workflowStatus}
-              workflowRunning={workflowRunning}
-              onRunWorkflow={runWorkflow}
-              onAcceptWorkflow={acceptWorkflow}
-              onRejectWorkflow={rejectWorkflow}
-              onArchiveMemory={archiveMemory}
-              onRestoreMemory={restoreMemory}
-              onAcceptSourceMemory={acceptSourceMemory}
-              onDismissDraft={dismissDraft}
-              onRunContinuityQa={runContinuityQa}
-              onApplyMemoryRepair={applyMemoryRepair}
-              memoryRepairPreview={memoryRepairPreview}
-              memoryQaStatus={memoryQaStatus}
-              memoryStatusFilter={memoryStatusFilter}
-              setMemoryStatusFilter={setMemoryStatusFilter}
-              memoryTypeFilter={memoryTypeFilter}
-              setMemoryTypeFilter={setMemoryTypeFilter}
-              memorySearch={memorySearch}
-              setMemorySearch={setMemorySearch}
-              reportPreview={reportPreview}
-              onShowReport={showReport}
-              busy={busy}
-            />
+            <ViewErrorBoundary viewKey={`${overview.project.id}:${activeTab}`}>
+              <TabContent
+                tab={activeTab}
+                overview={overview}
+                memory={memory}
+                decisionReview={decisionReview}
+                onApproveDecision={approveDecisionSuggestion}
+                onDismissDecision={dismissDecisionSuggestion}
+                onGenerateHealth={generateHealth}
+                onRefreshValidation={refreshValidation}
+                onScanLocalPath={scanLocalPath}
+                onUploadBrowserFolder={uploadBrowserFolder}
+                folderPath={folderPath}
+                setFolderPath={setFolderPath}
+                folderSelectionStatus={folderSelectionStatus}
+                workflowModules={workflowModules}
+                selectedWorkflow={selectedWorkflow}
+                setSelectedWorkflow={setSelectedWorkflow}
+                workflowInput={workflowInput}
+                setWorkflowInput={setWorkflowInput}
+                workflowValidationReport={workflowValidationReport}
+                setWorkflowValidationReport={setWorkflowValidationReport}
+                workflowLane={workflowLane}
+                setWorkflowLane={setWorkflowLane}
+                workflowPreset={workflowPreset}
+                setWorkflowPreset={setWorkflowPreset}
+                workflowStatus={workflowStatus}
+                workflowRunning={workflowRunning}
+                onRunWorkflow={runWorkflow}
+                onAcceptWorkflow={acceptWorkflow}
+                onRejectWorkflow={rejectWorkflow}
+                onArchiveMemory={archiveMemory}
+                onRestoreMemory={restoreMemory}
+                onAcceptSourceMemory={acceptSourceMemory}
+                onDismissDraft={dismissDraft}
+                onRunContinuityQa={runContinuityQa}
+                onApplyMemoryRepair={applyMemoryRepair}
+                memoryRepairPreview={memoryRepairPreview}
+                memoryQaStatus={memoryQaStatus}
+                memoryStatusFilter={memoryStatusFilter}
+                setMemoryStatusFilter={setMemoryStatusFilter}
+                memoryTypeFilter={memoryTypeFilter}
+                setMemoryTypeFilter={setMemoryTypeFilter}
+                memorySearch={memorySearch}
+                setMemorySearch={setMemorySearch}
+                reportPreview={reportPreview}
+                onShowReport={showReport}
+                busy={busy}
+              />
+            </ViewErrorBoundary>
           </>
         )}
       </section>
@@ -1004,6 +1007,8 @@ function TabContent({
     const activeDriftCount = report?.active_drift_count ?? overview.driftWarnings.length;
     const docsWarningCount = report?.docs_warning_count ?? overview.signals.filter((item) => item.signal_type === "docs-warning").length;
     const validationIssueCount = report?.validation_issue_count ?? (overview.validationSummary && ["failing", "stale", "needs-setup"].includes(overview.validationSummary.status) ? 1 : 0);
+    const healthBlockers = normalizeStringList(report?.health_blockers);
+    const recommendations = normalizeStringList(report?.recommendations);
     return <Panel title="Project Health" action={<button onClick={onGenerateHealth} disabled={busy}>Generate health report</button>}>
       {report ? (
         <>
@@ -1021,11 +1026,11 @@ function TabContent({
           <p className="helperText">Generated {new Date(report.timestamp).toLocaleString()} · model {report.health_model_version || "legacy"}</p>
           <p className="helperText">{report.result_meaning ?? "Health is a review guide based on accepted memory. It does not prove tests pass."}</p>
           <p>{report.summary}</p>
-          {report.health_blockers?.length ? <>
+          {healthBlockers.length ? <>
             <h4>What Prevents 100</h4>
-            <List items={report.health_blockers} empty="No health blockers." />
+            <List items={healthBlockers} empty="No health blockers." />
           </> : null}
-          <List items={report.recommendations} empty="No recommendations." />
+          <List items={recommendations} empty="No recommendations." />
         </>
       ) : <p>No health report generated yet.</p>}
       <h4>Validation Summary</h4>
@@ -1241,9 +1246,33 @@ function Panel({ title, action, children }: { title: string; action?: React.Reac
   return <section className="panel"><div className="panelHeader"><h3>{title}</h3>{action}</div>{children}</section>;
 }
 
-function List({ items, empty }: { items: string[]; empty: string }) {
-  if (!items.length) return <p className="muted">{empty}</p>;
-  return <ul>{items.map((item, index) => <li key={`${item}-${index}`}>{item}</li>)}</ul>;
+class ViewErrorBoundary extends React.Component<{ children: React.ReactNode; viewKey: string }, { hasError: boolean }> {
+  state = { hasError: false };
+
+  static getDerivedStateFromError() {
+    return { hasError: true };
+  }
+
+  componentDidUpdate(previous: { viewKey: string }) {
+    if (previous.viewKey !== this.props.viewKey && this.state.hasError) {
+      this.setState({ hasError: false });
+    }
+  }
+
+  render() {
+    if (!this.state.hasError) return this.props.children;
+    return <section className="panel viewError">
+      <h3>This view hit a rendering error.</h3>
+      <p>Your project files were not changed. Try reloading the app, switching tabs, or generating the report again after refresh.</p>
+      <button onClick={() => window.location.reload()}>Reload app</button>
+    </section>;
+  }
+}
+
+function List({ items, empty }: { items: unknown; empty: string }) {
+  const normalized = normalizeStringList(items);
+  if (!normalized.length) return <p className="muted">{empty}</p>;
+  return <ul>{normalized.map((item, index) => <li key={`${item}-${index}`}>{item}</li>)}</ul>;
 }
 
 function RecordList({ items }: { items: { title: string; meta: string; body: string }[] }) {

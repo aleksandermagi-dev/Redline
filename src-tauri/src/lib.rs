@@ -544,7 +544,7 @@ fn query_json_table_internal(db: &Connection, table: &str, project_id: &str, inc
         for (index, name) in names.iter().enumerate() {
             let text: rusqlite::Result<String> = row.get(index);
             if let Ok(value) = text {
-                if matches!(name.as_str(), "goals" | "tags" | "constraints" | "tradeoffs" | "alternatives_considered" | "failed_paths" | "reversal_conditions" | "related_concepts" | "linked_decisions" | "evidence" | "recommendations" | "tracked_extensions" | "files" | "source_paths" | "detected_commands") {
+                if matches!(name.as_str(), "goals" | "tags" | "constraints" | "tradeoffs" | "alternatives_considered" | "failed_paths" | "reversal_conditions" | "related_concepts" | "linked_decisions" | "evidence" | "recommendations" | "health_blockers" | "tracked_extensions" | "files" | "source_paths" | "detected_commands") {
                     object.insert(name.clone(), parse_json(value, json!([])));
                 } else {
                     object.insert(name.clone(), json!(value));
@@ -581,11 +581,45 @@ fn enrich_health(mut report: Value) -> Value {
     if report.get("validation_issue_count").is_none() {
         report["validation_issue_count"] = json!(0);
     }
-    if report.get("health_blockers").is_none() {
-        report["health_blockers"] = json!([]);
-    }
+    report["health_blockers"] = normalize_json_array(report.get("health_blockers").cloned());
     report["result_meaning"] = json!("Health summarizes accepted Continuity Layer memory. Drift spots are counts; drift score is a separate risk score. It does not prove tests pass.");
     report
+}
+
+fn normalize_json_array(value: Option<Value>) -> Value {
+    match value {
+        Some(Value::Array(items)) => Value::Array(items),
+        Some(Value::String(text)) => match serde_json::from_str::<Value>(&text) {
+            Ok(Value::Array(items)) => Value::Array(items),
+            _ => json!([]),
+        },
+        _ => json!([]),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalizes_stringified_health_blockers() {
+        assert_eq!(
+            normalize_json_array(Some(json!("[\"validation is not marked passing\"]"))),
+            json!(["validation is not marked passing"])
+        );
+        assert_eq!(normalize_json_array(Some(json!("[]"))), json!([]));
+        assert_eq!(normalize_json_array(Some(json!("{\"bad\":true}"))), json!([]));
+    }
+
+    #[test]
+    fn enrich_health_returns_array_health_blockers_for_legacy_rows() {
+        let report = enrich_health(json!({
+            "continuity_score": 76,
+            "drift_score": 15,
+            "health_blockers": "[\"validation is not marked passing\"]"
+        }));
+        assert_eq!(report["health_blockers"], json!(["validation is not marked passing"]));
+    }
 }
 
 fn enrich_validation(mut summary: Value) -> Value {
