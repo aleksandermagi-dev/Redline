@@ -114,7 +114,7 @@ describe("workflow modules", () => {
     const output = runWorkflowModule("systems-auditor", overview(), {
       validationReport: "PASS: npm test and npm run build completed.",
       context: [
-        '<Metric label="Drift" value={report.drift_score} />',
+        '<Metric label="Drift Spots" value={activeDriftCount} />',
         '<Metric label="Blocked" value={report.blocked_task_count} />',
         '<Metric label="Contradictions" value={report.contradiction_count} />',
         "The health report explains active memory, checks, snapshots, tasks, branches, and drift."

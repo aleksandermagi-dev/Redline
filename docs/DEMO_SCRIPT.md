@@ -52,6 +52,8 @@ Show:
 npm run continuity -- packet --project "azari-continuity-trial" --budget small
 ```
 
+For release validation, also prove the same packet path through MCP before recording the demo as launch-ready.
+
 Beat 4: draft-only agent update
 
 ```text
@@ -63,6 +65,8 @@ Show:
 ```bash
 npm run continuity -- update --project "azari-continuity-trial" --note "Decision: agent writes stay draft-only until reviewed." --source demo-agent
 ```
+
+Then call MCP `record_project_update` with the same kind of note and show that it also creates a pending draft only.
 
 Close:
 
@@ -79,6 +83,7 @@ Continuity Layer is for AI builders who are tired of context loss. Early access 
 - Continuity packet output
 - CLI/MCP agent access
 - Pending draft after agent update
+- Pending draft after MCP update
 - Known limitations on launch page
 
 ## Private Beta Questions

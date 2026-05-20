@@ -135,6 +135,21 @@ describe("project discovery", () => {
     expect(signals.some((signal) => signal.label === "No validation check detected")).toBe(true);
   });
 
+  it("separates product-copy docs warnings from true drift evidence", () => {
+    const signals = detectSignals([
+      {
+        path: "README.md",
+        size: 200,
+        kind: "text",
+        excerpt: "Continuity Layer is shared project memory for AI builders. It tracks drift risks and compact continuity packets for long-running, evolving work."
+      },
+      { path: "server/src/index.ts", size: 40, kind: "text", excerpt: "export const stable = true;" }
+    ], [{ command: "npm test", check_type: "test", source: "package.json", confidence: 0.9 }]);
+
+    expect(signals.some((signal) => signal.signal_type === "docs-warning")).toBe(true);
+    expect(signals.some((signal) => signal.signal_type === "stability-risk" && signal.label === "No validation check detected")).toBe(false);
+  });
+
   it("detects the synthetic Azari Continuity Trial fixture", () => {
     const root = path.resolve("fixtures", "azari-continuity-trial");
     const candidates = scanLocalProjects(root);

@@ -99,7 +99,9 @@ export function createContinuityPacket(overview: ProjectOverview, budget: Contin
     detected_checks: checks,
     validation_summary: validationSummary,
     health_interpretation: healthInterpretation(overview.latestHealthReport, overview.validationSummary),
-    drift_interpretation: overview.latestHealthReport ? driftExplanation(overview.latestHealthReport.drift_score) : "No drift score yet. Generate a health report after adding project context.",
+    drift_interpretation: overview.latestHealthReport
+      ? `${overview.latestHealthReport.active_drift_count ?? overview.driftWarnings.length} active drift spot(s). Drift risk score ${overview.latestHealthReport.drift_score}/100: ${driftExplanation(overview.latestHealthReport.drift_score)}`
+      : "No drift score yet. Generate a health report after adding project context.",
     validation_interpretation: validationExplanation(overview.validationSummary),
     drift_and_stability_risks: risks,
     recommended_next_review: nextReview(overview, risks),

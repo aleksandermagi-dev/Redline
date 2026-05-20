@@ -5,8 +5,10 @@ export function apiBase() {
 }
 
 export async function api(path, options = {}) {
+  const timeoutMs = Number(process.env.CONTINUITY_API_TIMEOUT_MS ?? 20000);
   const response = await fetch(`${apiBase()}${path}`, {
     ...options,
+    signal: options.signal ?? AbortSignal.timeout(timeoutMs),
     headers: {
       "Content-Type": "application/json",
       ...(options.headers ?? {})

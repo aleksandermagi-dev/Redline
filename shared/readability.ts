@@ -44,13 +44,18 @@ export function validationExplanation(summary?: Pick<ProjectValidationSummary, "
 
 export function healthInterpretation(report?: ProjectHealthReport | null, validation?: Pick<ProjectValidationSummary, "status" | "primary_command" | "last_failure_summary">) {
   if (!report) return "No health report has been generated yet. Generate one after adding project context.";
-  const stale = report.health_model_version && report.health_model_version !== "health-v2";
+  const stale = report.health_model_version && report.health_model_version !== "health-v3";
+  const activeDrift = report.active_drift_count ?? 0;
+  const docsWarnings = report.docs_warning_count ?? 0;
+  const validationIssues = report.validation_issue_count ?? 0;
   const parts = [
     continuityExplanation(report.continuity_score),
-    driftExplanation(report.drift_score),
+    `${activeDrift} active drift warning${activeDrift === 1 ? "" : "s"} are recorded. Drift score is a risk score, not a spot count.`,
     report.unresolved_branch_count ? `${report.unresolved_branch_count} unresolved branch${report.unresolved_branch_count === 1 ? "" : "es"} need a decision, merge, pause, or archive.` : "No unresolved branches are currently raising pressure.",
     report.blocked_task_count ? `${report.blocked_task_count} blocked task${report.blocked_task_count === 1 ? "" : "s"} should be cleared before adding more execution work.` : "No blocked tasks are currently recorded.",
     report.contradiction_count ? `${report.contradiction_count} explicit conflict or contradiction warning${report.contradiction_count === 1 ? "" : "s"} need review.` : "No accepted conflict or contradiction warnings are currently recorded.",
+    docsWarnings ? `${docsWarnings} docs/copy warning${docsWarnings === 1 ? "" : "s"} should be reviewed separately from true drift.` : "No docs/copy warnings are currently separated from drift.",
+    validationIssues ? `${validationIssues} validation issue${validationIssues === 1 ? "" : "s"} need attention.` : "No validation issue count is currently raised.",
     validationExplanation(validation)
   ];
   if (stale) parts.unshift("Refresh needed: this score was made with an older model, so treat it as a hint rather than current truth.");

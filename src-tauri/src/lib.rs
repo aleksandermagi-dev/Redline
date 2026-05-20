@@ -241,12 +241,16 @@ fn migrate(db: &Connection) -> rusqlite::Result<()> {
         ensure_archive_columns(db, table)?;
     }
     ensure_column(db, "project_health_reports", "health_model_version", "TEXT")?;
+    ensure_column(db, "project_health_reports", "active_drift_count", "INTEGER NOT NULL DEFAULT 0")?;
+    ensure_column(db, "project_health_reports", "docs_warning_count", "INTEGER NOT NULL DEFAULT 0")?;
+    ensure_column(db, "project_health_reports", "validation_issue_count", "INTEGER NOT NULL DEFAULT 0")?;
+    ensure_column(db, "project_health_reports", "health_blockers", "TEXT NOT NULL DEFAULT '[]'")?;
     ensure_column(db, "extraction_drafts", "dismissed_at", "TEXT")?;
     ensure_column(db, "extraction_drafts", "dismissed_reason", "TEXT")?;
     Ok(())
 }
 
-const CURRENT_HEALTH_MODEL_VERSION: &str = "health-v2";
+const CURRENT_HEALTH_MODEL_VERSION: &str = "health-v3";
 
 const ARCHIVE_TABLES: [&str; 12] = [
     "project_events",
@@ -568,7 +572,19 @@ fn enrich_health(mut report: Value) -> Value {
     let drift = report["drift_score"].as_i64().unwrap_or(0);
     report["health_interpretation"] = json!(continuity_explanation(continuity));
     report["drift_interpretation"] = json!(drift_explanation(drift));
-    report["result_meaning"] = json!("Health summarizes accepted Continuity Layer memory. It helps you choose what to review next; it does not prove tests pass.");
+    if report.get("active_drift_count").is_none() {
+        report["active_drift_count"] = json!(0);
+    }
+    if report.get("docs_warning_count").is_none() {
+        report["docs_warning_count"] = json!(0);
+    }
+    if report.get("validation_issue_count").is_none() {
+        report["validation_issue_count"] = json!(0);
+    }
+    if report.get("health_blockers").is_none() {
+        report["health_blockers"] = json!([]);
+    }
+    report["result_meaning"] = json!("Health summarizes accepted Continuity Layer memory. Drift spots are counts; drift score is a separate risk score. It does not prove tests pass.");
     report
 }
 
@@ -974,6 +990,11 @@ fn candidate_from_files(root: &Path, files: Vec<Value>) -> Result<Value, String>
             reasons.push("why-layer docs");
             signals.push(json!({"signal_type":"why-layer","label":"Why-layer docs","description":"Project contains reasoning or architecture notes that may preserve decision context.","severity":1,"source":path}));
         }
+        if is_docs_evidence_path(path) && is_product_copy_drift_language(excerpt) {
+            signals.push(json!({"signal_type":"docs-warning","label":"Product copy uses drift language","description":"Docs or launch copy mention drift/change language. This is tracked separately from true code/project drift.","severity":1,"source":path}));
+        } else if is_docs_evidence_path(path) && Regex::new("(?i)deprecated|outdated|old command|no longer accurate|TODO update docs|docs drift").unwrap().is_match(excerpt) {
+            signals.push(json!({"signal_type":"docs-warning","label":"Docs may need review","description":"Documentation contains outdated/TODO language. Review separately from active project drift.","severity":2,"source":path}));
+        }
         let text = excerpt.to_lowercase();
         if !lower.ends_with(".json") && (text.contains("system_sweep") || text.contains("validation") || text.contains("health check")) {
             reasons.push("validation command");
@@ -1010,6 +1031,18 @@ fn detect_package_checks(text: &str, source: &str) -> Vec<Value> {
         checks.push(json!({"command": command, "check_type": kind, "source": source, "confidence": 0.86}));
     }
     checks
+}
+
+fn is_docs_evidence_path(file_path: &str) -> bool {
+    let lower = file_path.replace('\\', "/").to_lowercase();
+    Regex::new(r"(^|/)(readme\.md|readme\.txt)$").unwrap().is_match(&lower)
+        || lower.starts_with("docs/")
+        || lower.starts_with("site/")
+}
+
+fn is_product_copy_drift_language(text: &str) -> bool {
+    Regex::new(r"(?i)(drift risks?|why it changed|long-running,?\s+evolving work|stop re-explaining|compact continuity packets|shared project memory)").unwrap().is_match(text)
+        && Regex::new(r"(?i)(continuity layer|project memory|ai builders|early access)").unwrap().is_match(text)
 }
 
 fn project_file_priority(file_path: &str) -> i32 {
@@ -1214,7 +1247,31 @@ fn generate_health_report(state: tauri::State<'_, AppState>, project_id: String)
         matches!(check["check_type"].as_str().unwrap_or(""), "test" | "validation" | "build" | "typecheck")
     });
     let stability_risks = overview["signals"].as_array().unwrap_or(&Vec::new()).iter().filter(|signal| signal["signal_type"].as_str().unwrap_or("") == "stability-risk").count() as i64;
+    let docs_warnings = overview["signals"].as_array().unwrap_or(&Vec::new()).iter().filter(|signal| signal["signal_type"].as_str().unwrap_or("") == "docs-warning").count() as i64;
     let missing_checks = if has_validation_check { 0 } else { 1 };
+    let validation_status_issue = match overview["validationSummary"]["status"].as_str().unwrap_or("unknown") {
+        "failing" | "stale" | "needs-setup" => 1,
+        _ => 0,
+    };
+    let validation_issues = if missing_checks > 0 || validation_status_issue > 0 { 1 } else { 0 };
+    let validation_passing = overview["validationSummary"]["status"].as_str().unwrap_or("") == "passing";
+    let noisy_checks = overview["checks"].as_array().unwrap_or(&Vec::new()).iter().filter(|check| {
+        is_noisy_check(check["command"].as_str().unwrap_or(""), check["source"].as_str().unwrap_or(""))
+    }).count() as i64;
+    let has_root_checks = overview["checks"].as_array().unwrap_or(&Vec::new()).iter().any(|check| {
+        is_root_check(check["source"].as_str().unwrap_or(""), check["command"].as_str().unwrap_or(""))
+    });
+    let code_grounded = overview["sourceMemory"].as_array().map(|items| !items.is_empty()).unwrap_or(false)
+        || is_code_grounded_summary(&format!("{}\n{}", overview["project"]["current_state_summary"].as_str().unwrap_or(""), overview["project"]["description"].as_str().unwrap_or("")));
+    let mut health_blockers: Vec<String> = Vec::new();
+    if drift > 0 { health_blockers.push(format!("{drift} active drift warning(s)")); }
+    if contradictions > 0 { health_blockers.push(format!("{contradictions} contradiction warning(s)")); }
+    if branches > 0 { health_blockers.push(format!("{branches} unresolved branch(es)")); }
+    if blocked > 0 { health_blockers.push(format!("{blocked} blocked task(s)")); }
+    if !validation_passing { health_blockers.push("validation is not marked passing".to_string()); }
+    if !has_root_checks { health_blockers.push("no root validation/build/test check is active".to_string()); }
+    if noisy_checks > 0 { health_blockers.push(format!("{noisy_checks} noisy fixture/docs check(s) are active")); }
+    if !code_grounded { health_blockers.push("summary/source memory is not code-grounded".to_string()); }
     let continuity = (68_i64
         + (decisions * 3).min(12)
         + (events * 2).min(10)
@@ -1224,12 +1281,14 @@ fn generate_health_report(state: tauri::State<'_, AppState>, project_id: String)
         - branches * 4
         - blocked * 7
         - drift * 5
-        - missing_checks * 10
+        - validation_issues * 8
+        - noisy_checks.min(8)
         - stability_risks * 4).clamp(20, 98);
-    let drift_score = (15_i64 + branches * 8 + blocked * 10 + drift * 14 + missing_checks * 12 + stability_risks * 7 - if has_validation_check { 5 } else { 0 }).clamp(0, 100);
+    let continuity = if health_blockers.is_empty() && validation_issues == 0 { 100 } else { continuity.min(94) };
+    let drift_score = (10_i64 + branches * 8 + blocked * 10 + drift * 14 + validation_issues * 10 + stability_risks * 7 - if has_validation_check { 5 } else { 0 }).clamp(0, 100);
     let recommendations = if checks == 0 { json!(["Add or document validation commands before relying on this project state."]) } else { json!(["Run the detected validation checks before major changes.", "Review unresolved branches and stale assumptions."]) };
-    db.execute("INSERT INTO project_health_reports (id,project_id,continuity_score,drift_score,unresolved_branch_count,stale_assumption_count,blocked_task_count,contradiction_count,summary,recommendations,timestamp,health_model_version) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
-        params![id(), project_id, continuity, drift_score, branches, missing_checks, blocked, contradictions, format!("Continuity is {continuity}/100 with {branches} unresolved branch(es), {blocked} blocked task(s), {drift} drift warning(s), {contradictions} contradiction warning(s), and {checks} detected check(s)."), json_text(recommendations), now(), CURRENT_HEALTH_MODEL_VERSION]).map_err(app_error)?;
+    db.execute("INSERT INTO project_health_reports (id,project_id,continuity_score,drift_score,active_drift_count,unresolved_branch_count,stale_assumption_count,blocked_task_count,contradiction_count,docs_warning_count,validation_issue_count,health_blockers,summary,recommendations,timestamp,health_model_version) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        params![id(), project_id, continuity, drift_score, drift, branches, missing_checks, blocked, contradictions, docs_warnings, validation_issues, json_text(json!(health_blockers)), format!("Continuity is {continuity}/100 with {drift} active drift warning(s), {docs_warnings} docs/copy warning(s), {branches} unresolved branch(es), {blocked} blocked task(s), {validation_issues} validation issue(s), and {checks} detected check(s). Drift score {drift_score}/100 is a risk score, not a spot count."), json_text(recommendations), now(), CURRENT_HEALTH_MODEL_VERSION]).map_err(app_error)?;
     db.execute("UPDATE projects SET health_score=?, updated_at=? WHERE id=?", params![continuity, now(), project_id]).map_err(app_error)?;
     overview_value(&db, &project_id).map_err(app_error)
 }
@@ -1309,6 +1368,20 @@ fn is_generic_validation_reference(command: &str) -> bool {
     Regex::new(r"(?i)^(system_sweep|validate|health check|system_sweep or validation command referenced in docs)$").unwrap().is_match(command)
 }
 
+fn is_noisy_check(command: &str, source: &str) -> bool {
+    is_fixture_or_generated_path(source) || is_generic_validation_reference(command)
+}
+
+fn is_root_check(source: &str, command: &str) -> bool {
+    !source.replace('\\', "/").contains('/') && !is_noisy_check(command, source)
+}
+
+fn is_code_grounded_summary(text: &str) -> bool {
+    Regex::new(r"(?i)\b(client|server|shared|scripts|src-tauri|tauri|api|cli|mcp|react|express|sqlite|validation|package\.json|typescript)\b")
+        .unwrap()
+        .is_match(text)
+}
+
 fn is_fixture_or_generated_path(source: &str) -> bool {
     Regex::new(r"(?i)(^|/)(fixtures?|demo|demos|logs?|backup|backups|exports?|\.pytest_cache|coverage|dist|build)(/|$)")
         .unwrap()
@@ -1344,7 +1417,7 @@ fn export_project(state: tauri::State<'_, AppState>, project_id: String, format:
         return Ok(json!({
             "format": "markdown",
             "content": format!(
-                "# {}\n\n{}\n\n## How To Read This Report\n- Continuity score means how easy this project should be to understand and resume from accepted memory.\n- Drift score means how much direction change, unresolved work, or stale context may need review. Lower is better.\n- Validation commands are recommended only. Continuity Layer does not run them automatically.\n\n## Current State\n{}\n\n## Archived Memory\n{}\n",
+                "# {}\n\n{}\n\n## How To Read This Report\n- Continuity score means how easy this project should be to understand and resume from accepted memory.\n- Drift spots are a count of active drift records. Drift score is only a risk score, not a count.\n- Docs/copy warnings are tracked separately from true drift.\n- Validation commands are recommended only. Continuity Layer does not run them automatically.\n\n## Current State\n{}\n\n## Archived Memory\n{}\n",
                 project["name"].as_str().unwrap_or("Project"),
                 project["description"].as_str().unwrap_or(""),
                 project["current_state_summary"].as_str().unwrap_or(""),
@@ -1356,7 +1429,7 @@ fn export_project(state: tauri::State<'_, AppState>, project_id: String, format:
     overview_with_memory["memory"] = project_memory_value(&db, &project_id).map_err(app_error)?;
     overview_with_memory["how_to_read_report"] = json!({
         "continuity": "Continuity score means how easy the project should be to understand and resume from accepted memory.",
-        "drift": "Drift score means how much direction change, unresolved work, or stale context may need review. Lower is better.",
+        "drift": "Drift spots count active drift records. Drift score is a separate risk score, not a count. Docs/copy warnings are separate.",
         "validation": overview_with_memory["validationSummary"]["validation_interpretation"].as_str().unwrap_or("No validation summary yet."),
         "health": overview_with_memory["latestHealthReport"]["health_interpretation"].as_str().unwrap_or("No health report has been generated yet.")
     });
@@ -1384,7 +1457,7 @@ fn get_context_packet(state: tauri::State<'_, AppState>, project_id: String, bud
         "detected_checks": overview["checks"].as_array().unwrap_or(&Vec::new()).iter().take(limit).cloned().collect::<Vec<_>>(),
         "drift_and_stability_risks": overview["driftWarnings"].as_array().unwrap_or(&Vec::new()).iter().take(limit).cloned().collect::<Vec<_>>(),
         "health_interpretation": health["health_interpretation"].as_str().unwrap_or("No health report has been generated yet. Generate one after adding project context."),
-        "drift_interpretation": health["drift_interpretation"].as_str().unwrap_or("No drift score yet. Generate a health report after adding project context."),
+        "drift_interpretation": if health.is_null() { json!("No drift score yet. Generate a health report after adding project context.") } else { json!(format!("{} active drift spot(s). Drift risk score {}/100: {}", health["active_drift_count"].as_i64().unwrap_or(overview["driftWarnings"].as_array().map(|items| items.len()).unwrap_or(0) as i64), health["drift_score"].as_i64().unwrap_or(0), health["drift_interpretation"].as_str().unwrap_or("No drift interpretation."))) },
         "validation_interpretation": validation["validation_interpretation"].as_str().unwrap_or("No validation summary yet. Add or scan project checks so Continuity Layer can recommend what to verify."),
         "recommended_next_review": "Review latest drift warnings, then run detected checks before major work.",
         "provenance": {"event_count": overview["events"].as_array().map(|a| a.len()).unwrap_or(0), "decision_count": overview["decisions"].as_array().map(|a| a.len()).unwrap_or(0), "folder_snapshot_count": overview["folderSnapshots"].as_array().map(|a| a.len()).unwrap_or(0), "source_memory_count": overview["sourceMemory"].as_array().map(|a| a.len()).unwrap_or(0), "archived_memory_count": overview["archived_memory_count"]},
@@ -1481,6 +1554,7 @@ fn memory_repair_apply(state: tauri::State<'_, AppState>, project_id: String) ->
             }
             "archive-source" => { db.execute("UPDATE source_memory_records SET archived_at=?, archived_reason=?, updated_at=? WHERE project_id=? AND id=? AND archived_at IS NULL", params![ts, "Archived by Continuity QA repair.", ts, project_id, record_id]).map_err(app_error)?; }
             "archive-check" => { db.execute("UPDATE project_checks SET archived_at=?, archived_reason=? WHERE project_id=? AND id=? AND archived_at IS NULL", params![ts, "Archived by Continuity QA repair.", project_id, record_id]).map_err(app_error)?; }
+            "archive-signal" => { db.execute("UPDATE project_signals SET archived_at=?, archived_reason=? WHERE project_id=? AND id=? AND archived_at IS NULL", params![ts, "Archived by Continuity QA repair.", project_id, record_id]).map_err(app_error)?; }
             "archive-branch" => { db.execute("UPDATE branch_records SET archived_at=?, archived_reason=? WHERE project_id=? AND id=? AND archived_at IS NULL", params![ts, "Archived by Continuity QA repair.", project_id, record_id]).map_err(app_error)?; }
             "archive-task" => { db.execute("UPDATE task_records SET archived_at=?, archived_reason=? WHERE project_id=? AND id=? AND archived_at IS NULL", params![ts, "Archived by Continuity QA repair.", project_id, record_id]).map_err(app_error)?; }
             "archive-drift" => { db.execute("UPDATE drift_warnings SET archived_at=?, archived_reason=? WHERE project_id=? AND id=? AND archived_at IS NULL", params![ts, "Archived by Continuity QA repair.", project_id, record_id]).map_err(app_error)?; }
@@ -1516,6 +1590,13 @@ fn memory_repair_preview_value(db: &Connection, project_id: &str) -> rusqlite::R
         let command = check["command"].as_str().unwrap_or("");
         if source.starts_with("fixtures/") || is_fixture_or_generated_path(source) || is_generic_validation_reference(command) {
             actions.push(json!({"id": format!("archive-check:{}", check["id"].as_str().unwrap_or("")), "action_type":"archive-check", "title":"Archive fixture-derived detected check", "description":"Nested fixture checks should not dominate root project verification guidance.", "record_type":"check", "record_id":check["id"], "severity":"warning"}));
+        }
+    }
+    for signal in overview["signals"].as_array().unwrap_or(&Vec::new()) {
+        let source = signal["source"].as_str().unwrap_or("");
+        let signal_type = signal["signal_type"].as_str().unwrap_or("");
+        if signal_type != "docs-warning" && Regex::new("(?i)^(fixtures?|site|tests|docs)/").unwrap().is_match(source) {
+            actions.push(json!({"id": format!("archive-signal:{}", signal["id"].as_str().unwrap_or("")), "action_type":"archive-signal", "title":"Archive low-value project signal", "description":"Root code/config evidence should drive health and packets.", "record_type":"signal", "record_id":signal["id"], "severity":"info"}));
         }
     }
     for branch in overview["branches"].as_array().unwrap_or(&Vec::new()) {

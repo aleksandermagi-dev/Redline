@@ -6,7 +6,7 @@ import { api, chooseNativeProjectFolder, isTauriRuntime } from "./dataClient";
 import { browserFileToPayload, prepareBrowserFolderPayload, selectedFolderName } from "./filePayload";
 import "./styles.css";
 
-const tabs = ["Overview", "Decision Review", "Validation", "Memory", "Project Health", "Workflows", "Timeline / History", "Decisions / Why", "Branches", "Tasks", "Drift / Contradictions", "Reports", "Local Access"];
+const tabs = ["Overview", "Decision Review", "Validation", "Memory", "Project Health", "Workflows", "Timeline / History", "Decisions / Why", "Branches", "Tasks", "Drift / Contradictions", "Docs / Copy Warnings", "Reports", "Local Access"];
 
 function App() {
   const [projects, setProjects] = useState<Project[]>([]);
@@ -604,8 +604,9 @@ function App() {
     decisions: overview.decisions.length,
     branches: overview.branches.filter((item) => item.status !== "merged" && item.status !== "abandoned").length,
     tasks: overview.tasks.filter((item) => item.status !== "complete").length,
-    drift: overview.driftWarnings.length
-  } : { decisions: 0, branches: 0, tasks: 0, drift: 0 }, [overview]);
+    drift: overview.driftWarnings.length,
+    docsWarnings: overview.signals.filter((item) => item.signal_type === "docs-warning").length
+  } : { decisions: 0, branches: 0, tasks: 0, drift: 0, docsWarnings: 0 }, [overview]);
 
   return (
     <main className="appShell">
@@ -726,7 +727,8 @@ function App() {
                   <Metric label="Decisions" value={counts.decisions} />
                   <Metric label="Branches" value={counts.branches} />
                   <Metric label="Tasks" value={counts.tasks} />
-                  <Metric label="Drift" value={counts.drift} />
+                  <Metric label="Drift Spots" value={counts.drift} />
+                  <Metric label="Docs Warnings" value={counts.docsWarnings} />
                 </div>
                 <button className="dangerButton" onClick={deleteSelectedProject} disabled={busy}>Delete project</button>
               </div>
@@ -998,20 +1000,31 @@ function TabContent({
   }
   if (tab === "Project Health") {
     const report = overview.latestHealthReport;
-    const healthIsStale = Boolean(report && report.health_model_version !== "health-v2");
+    const healthIsStale = Boolean(report && report.health_model_version !== "health-v3");
+    const activeDriftCount = report?.active_drift_count ?? overview.driftWarnings.length;
+    const docsWarningCount = report?.docs_warning_count ?? overview.signals.filter((item) => item.signal_type === "docs-warning").length;
+    const validationIssueCount = report?.validation_issue_count ?? (overview.validationSummary && ["failing", "stale", "needs-setup"].includes(overview.validationSummary.status) ? 1 : 0);
     return <Panel title="Project Health" action={<button onClick={onGenerateHealth} disabled={busy}>Generate health report</button>}>
       {report ? (
         <>
           {healthIsStale && <p className="scanWarning strong">Refresh needed: this score was made with an older model. Treat it as a hint, not current truth, until you generate a fresh report.</p>}
           <div className="scoreGrid">
-            <Metric label="Continuity" value={report.continuity_score} hint={report.health_interpretation ?? continuityExplanation(report.continuity_score)} />
-            <Metric label="Drift" value={report.drift_score} hint={report.drift_interpretation ?? driftExplanation(report.drift_score)} />
+            <Metric label="Continuity Score" value={report.continuity_score} hint={report.health_interpretation ?? continuityExplanation(report.continuity_score)} />
+            <Metric label="Drift Spots" value={activeDriftCount} hint="Count of active drift records. This is the number to use when asking how many drift spots exist." />
+            <Metric label="Drift Risk Score" value={report.drift_score} hint={report.drift_interpretation ?? driftExplanation(report.drift_score)} />
+            <Metric label="Docs / Copy Warnings" value={docsWarningCount} hint="Docs/copy warnings are tracked separately so product wording does not inflate drift." />
+            <Metric label="Validation Issues" value={validationIssueCount} hint="Count of current validation states that need attention." />
+            <Metric label="Unresolved Branches" value={report.unresolved_branch_count} hint="Open branches that need a decision, merge, pause, or archive." />
             <Metric label="Blocked" value={report.blocked_task_count} hint={report.blocked_task_count ? "Blocked tasks are work items that cannot move until something is resolved." : "No blocked tasks are currently recorded."} />
-            <Metric label="Contradictions" value={report.contradiction_count} hint={report.contradiction_count ? "These are accepted warnings that explicitly mention conflict, contradiction, or divergence. Ordinary drift is shown in the Drift score." : "No accepted conflict or contradiction warnings are currently recorded. Ordinary drift is shown in the Drift score."} />
+            <Metric label="Contradictions" value={report.contradiction_count} hint={report.contradiction_count ? "These are accepted warnings that explicitly mention conflict, contradiction, or divergence." : "No accepted conflict or contradiction warnings are currently recorded."} />
           </div>
           <p className="helperText">Generated {new Date(report.timestamp).toLocaleString()} · model {report.health_model_version || "legacy"}</p>
           <p className="helperText">{report.result_meaning ?? "Health is a review guide based on accepted memory. It does not prove tests pass."}</p>
           <p>{report.summary}</p>
+          {report.health_blockers?.length ? <>
+            <h4>What Prevents 100</h4>
+            <List items={report.health_blockers} empty="No health blockers." />
+          </> : null}
           <List items={report.recommendations} empty="No recommendations." />
         </>
       ) : <p>No health report generated yet.</p>}
@@ -1129,6 +1142,10 @@ function TabContent({
   if (tab === "Branches") return <Panel title="Branches"><RecordList items={overview.branches.map((item) => ({ title: item.branch_name, meta: item.status, body: item.current_summary }))} /></Panel>;
   if (tab === "Tasks") return <Panel title="Tasks"><RecordList items={overview.tasks.map((item) => ({ title: item.task, meta: `${item.status} · priority ${item.priority}`, body: item.rationale || item.blocker_reason }))} /></Panel>;
   if (tab === "Drift / Contradictions") return <Panel title="Drift / Contradictions"><RecordList items={overview.driftWarnings.map((item) => ({ title: item.drift_type, meta: `severity ${item.severity}`, body: `${item.description} ${item.suggested_review}` }))} /></Panel>;
+  if (tab === "Docs / Copy Warnings") return <Panel title="Docs / Copy Warnings">
+    <p className="helperText">Docs and product-copy warnings are separate from true drift. They are useful review signals, but they do not count as active drift spots.</p>
+    <RecordList items={overview.signals.filter((item) => item.signal_type === "docs-warning").map((item) => ({ title: item.label, meta: `severity ${item.severity}`, body: `${item.description} Source: ${item.source}` }))} />
+  </Panel>;
   if (tab === "Reports") return <Panel title="Reports">
     <p className="helperText">Choose a report or packet. I will generate a preview here so you can inspect it before sharing or copying anything.</p>
     <div className="exportActions">
@@ -1370,7 +1387,7 @@ function MemoryPanel({
     <section className="workflowRunner memoryQaRunner">
       <div>
         <h4>Continuity QA</h4>
-        <p className="helperText">This checks for memory floods, stale summaries, fixture-derived checks, noisy drafts, and duplicate source summaries. Repairs only change Continuity Layer memory.</p>
+        <p className="helperText">This checks for memory floods, stale summaries, fixture-derived checks, noisy drafts, and duplicate source summaries. Reviewed repairs only change Continuity Layer SQLite memory, preserve archived history, and never touch source files.</p>
       </div>
       <div className="intakeActions">
         <span>{qaStatus}</span>

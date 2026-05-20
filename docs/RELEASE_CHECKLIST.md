@@ -10,6 +10,13 @@ npm run build
 npm run verify
 ```
 
+Run launch and agent proof with the API already running:
+
+```bash
+npm run dev
+npm run proof:launch
+```
+
 Run Rust/Tauri checks:
 
 ```bash
@@ -42,6 +49,7 @@ src-tauri\target\release\continuity-layer.exe
 - Confirm Detected Checks and Project Signals appear.
 - Fetch a continuity packet with the CLI.
 - Record an agent update and confirm it creates a pending draft.
+- Fetch a continuity packet and record a draft update through MCP.
 - Confirm no imported source files are modified.
 
 ## Launch Page
@@ -80,6 +88,8 @@ Confirm tools:
 - `get_relevant_decisions`
 - `get_detected_checks`
 - `record_project_update`
+
+Both CLI and MCP must be exercised before release. `npm run proof:launch` scans only `fixtures/azari-continuity-trial`, generates health, verifies CLI packet/update behavior, verifies MCP packet/update behavior, and confirms the fixture README was not modified.
 
 ## Signing Status
 

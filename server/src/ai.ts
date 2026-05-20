@@ -90,16 +90,37 @@ export class HeuristicAdapter implements AiAdapter {
     const unresolved = overview.branches.filter((branch) => ["active", "unresolved", "paused"].includes(branch.status)).length;
     const blocked = overview.tasks.filter((task) => task.status === "blocked").length;
     const stale = overview.decisions.filter((decision) => decision.confidence < 0.55 || decision.reversal_conditions.length > 0).length;
+    const activeDrift = overview.driftWarnings.length;
     const contradictions = overview.driftWarnings.filter((warning) => /conflict|contradict|diverge/i.test(warning.drift_type + warning.description)).length;
+    const docsWarnings = overview.signals.filter((signal) => signal.signal_type === "docs-warning").length;
+    const validationPassing = overview.validationSummary?.status === "passing";
+    const validationIssue = overview.validationSummary && ["failing", "stale", "needs-setup"].includes(overview.validationSummary.status) ? 1 : 0;
     const missingChecks = overview.checks.some((check) => ["test", "validation"].includes(check.check_type)) ? 0 : 1;
+    const validationIssues = validationIssue || missingChecks ? 1 : 0;
     const stabilityRisks = overview.signals.filter((signal) => signal.signal_type === "stability-risk").length;
+    const noisyChecks = overview.checks.filter((check) => isNoisyCheck(check.command, check.source)).length;
+    const hasRootChecks = overview.checks.some((check) => isRootCheck(check.source, check.command));
+    const codeGrounded = overview.sourceMemory.length > 0 || isCodeGroundedSummary(`${overview.project.current_state_summary}\n${overview.project.description}`);
     const snapshotBonus = Math.min(overview.folderSnapshots.length * 4, 8);
     const checkBonus = missingChecks ? 0 : 8;
     const signalBonus = Math.min(overview.signals.filter((signal) => signal.signal_type !== "stability-risk").length, 4);
     const historyBonus = Math.min(overview.decisions.length * 3 + overview.events.length * 2, 20);
-    const driftScore = clamp(15 + unresolved * 8 + blocked * 10 + stale * 6 + contradictions * 12 + missingChecks * 12 + stabilityRisks * 7 - (missingChecks ? 0 : 5), 0, 100);
-    const continuityScore = clamp(68 + historyBonus + snapshotBonus + checkBonus + signalBonus - unresolved * 4 - blocked * 7 - overview.driftWarnings.length * 5 - missingChecks * 10 - stabilityRisks * 4, 0, 100);
+    const healthBlockers = [
+      activeDrift ? `${activeDrift} active drift warning(s)` : "",
+      contradictions ? `${contradictions} contradiction warning(s)` : "",
+      unresolved ? `${unresolved} unresolved branch(es)` : "",
+      blocked ? `${blocked} blocked task(s)` : "",
+      validationPassing ? "" : "validation is not marked passing",
+      hasRootChecks ? "" : "no root validation/build/test check is active",
+      noisyChecks ? `${noisyChecks} noisy fixture/docs check(s) are active` : "",
+      codeGrounded ? "" : "summary/source memory is not code-grounded"
+    ].filter(Boolean);
+    const driftScore = clamp(10 + unresolved * 8 + blocked * 10 + activeDrift * 14 + stale * 6 + contradictions * 12 + validationIssues * 10 + stabilityRisks * 7 - (missingChecks ? 0 : 5), 0, 100);
+    const baseContinuityScore = clamp(68 + historyBonus + snapshotBonus + checkBonus + signalBonus - unresolved * 4 - blocked * 7 - activeDrift * 5 - validationIssues * 8 - stabilityRisks * 4 - Math.min(noisyChecks, 8), 0, 100);
+    const perfectEligible = healthBlockers.length === 0 && validationIssues === 0;
+    const continuityScore = perfectEligible ? 100 : Math.min(baseContinuityScore, 94);
     const recommendations = [
+      ...healthBlockers.map((blocker) => `Resolve health blocker: ${blocker}.`),
       unresolved > 0 ? "Review unresolved branches and either merge, pause, or abandon the ones that no longer serve the current project." : "Keep branch state explicit as new paths appear.",
       blocked > 0 ? "Resolve or reframe blocked tasks before adding more execution work." : "Capture new blockers as soon as they appear.",
       stale > 0 ? "Revisit low-confidence decisions or decisions with reversal conditions." : "Continue recording reversal conditions for major decisions.",
@@ -110,11 +131,15 @@ export class HeuristicAdapter implements AiAdapter {
       project_id: overview.project.id,
       continuity_score: continuityScore,
       drift_score: driftScore,
+      active_drift_count: activeDrift,
       unresolved_branch_count: unresolved,
       stale_assumption_count: stale,
       blocked_task_count: blocked,
       contradiction_count: contradictions,
-      summary: `${overview.project.name} has ${continuityScore >= 70 ? "solid" : "fragile"} continuity with ${unresolved} unresolved branch(es), ${blocked} blocked task(s), and ${overview.driftWarnings.length} drift warning(s).`,
+      docs_warning_count: docsWarnings,
+      validation_issue_count: validationIssues,
+      health_blockers: healthBlockers,
+      summary: `${overview.project.name} has ${continuityScore >= 70 ? "solid" : "fragile"} continuity with ${activeDrift} active drift warning(s), ${docsWarnings} docs/copy warning(s), ${unresolved} unresolved branch(es), ${blocked} blocked task(s), and ${validationIssues} validation issue(s). Drift score ${driftScore}/100 is a risk score, not a spot count.`,
       recommendations,
       timestamp: now(),
       health_model_version: currentHealthModelVersion,
@@ -123,10 +148,14 @@ export class HeuristicAdapter implements AiAdapter {
         project_id: overview.project.id,
         continuity_score: continuityScore,
         drift_score: driftScore,
+        active_drift_count: activeDrift,
         unresolved_branch_count: unresolved,
         stale_assumption_count: stale,
         blocked_task_count: blocked,
         contradiction_count: contradictions,
+        docs_warning_count: docsWarnings,
+        validation_issue_count: validationIssues,
+        health_blockers: healthBlockers,
         summary: "",
         recommendations: [],
         timestamp: "",
@@ -252,6 +281,19 @@ function sharedWordRatio(a: string, b: string) {
   const wb = words(b);
   if (!wa.size || !wb.size) return 1;
   return [...wa].filter((word) => wb.has(word)).length / Math.max(wa.size, wb.size);
+}
+
+function isNoisyCheck(command: string, source: string) {
+  return /(^|\/)(fixtures?|demo|demos|logs?|backup|backups|exports?|\.pytest_cache)(\/|$)/i.test(source)
+    || /^(system_sweep|validate|health check|system_sweep or validation command referenced in docs)$/i.test(command);
+}
+
+function isRootCheck(source: string, command: string) {
+  return !source.includes("/") && !source.includes("\\") && !isNoisyCheck(command, source);
+}
+
+function isCodeGroundedSummary(text: string) {
+  return /\b(client|server|shared|scripts|src-tauri|tauri|api|cli|mcp|react|express|sqlite|validation|package\.json|typescript)\b/i.test(text);
 }
 
 function clamp(value: number, min: number, max: number) {

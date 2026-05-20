@@ -106,6 +106,14 @@ npm run continuity -- update --project "azari-continuity-trial" --note "Decision
 
 9. Show that the update is pending review and not accepted durable memory.
 
+Release proof command:
+
+```bash
+npm run proof:launch
+```
+
+Run this with `npm run dev` active to verify the fixture scan, health generation, CLI packet/update path, MCP packet/update path, and no source-file modification.
+
 ## Example Prompts
 
 Use these in videos, docs, or live demos:

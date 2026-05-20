@@ -412,7 +412,7 @@ export function createApp(db: AppDb = createDb()) {
             confidence: z.number()
           })),
           signals: z.array(z.object({
-            signal_type: z.enum(["documentation", "entrypoint", "architecture", "why-layer", "stability-risk", "stack"]),
+            signal_type: z.enum(["documentation", "docs-warning", "entrypoint", "architecture", "why-layer", "stability-risk", "stack"]),
             label: z.string(),
             description: z.string(),
             severity: z.number(),
@@ -514,7 +514,7 @@ export function createApp(db: AppDb = createDb()) {
       memory,
       how_to_read_report: {
         continuity: "Continuity score means how easy the project should be to understand and resume from accepted memory.",
-        drift: "Drift score means how much direction change, unresolved work, or stale context may need review. Lower is better.",
+        drift: "Drift spots count active drift records. Drift score is a separate risk score, not a count. Docs/copy warnings are separate.",
         validation: validationExplanation(overview.validationSummary),
         health: healthInterpretation(overview.latestHealthReport, overview.validationSummary)
       }

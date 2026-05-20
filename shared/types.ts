@@ -111,10 +111,14 @@ export interface ProjectHealthReport {
   project_id: string;
   continuity_score: number;
   drift_score: number;
+  active_drift_count?: number;
   unresolved_branch_count: number;
   stale_assumption_count: number;
   blocked_task_count: number;
   contradiction_count: number;
+  docs_warning_count?: number;
+  validation_issue_count?: number;
+  health_blockers?: string[];
   summary: string;
   recommendations: string[];
   timestamp: string;
@@ -195,7 +199,7 @@ export interface ProjectValidationSummary extends ArchiveMeta {
 export interface ProjectSignal extends ArchiveMeta {
   id: string;
   project_id: string;
-  signal_type: "documentation" | "entrypoint" | "architecture" | "why-layer" | "stability-risk" | "stack";
+  signal_type: "documentation" | "docs-warning" | "entrypoint" | "architecture" | "why-layer" | "stability-risk" | "stack";
   label: string;
   description: string;
   severity: number;
@@ -470,7 +474,7 @@ export interface ExtractionDraft {
 
 export interface MemoryRepairAction {
   id: string;
-  action_type: "archive-event" | "dismiss-draft" | "archive-source" | "archive-check" | "archive-branch" | "archive-task" | "archive-drift" | "rebuild-summary" | "refresh-validation";
+  action_type: "archive-event" | "dismiss-draft" | "archive-source" | "archive-check" | "archive-signal" | "archive-branch" | "archive-task" | "archive-drift" | "rebuild-summary" | "refresh-validation";
   title: string;
   description: string;
   record_type?: MemoryItem["type"];

@@ -13,7 +13,8 @@ export function toMarkdown(overview: ProjectOverview, memory?: ProjectMemory) {
     "## How To Read This Report",
     [
       "- Continuity score means how easy this project should be to understand and resume from accepted memory.",
-      "- Drift score means how much project direction, unresolved work, or stale context may need review. Lower drift is better.",
+      "- Drift spots are a count of active drift records. Drift score is only a risk score, not a count.",
+      "- Docs/copy warnings are tracked separately from true drift.",
       "- Validation commands are recommended only. Continuity Layer does not run them automatically.",
       "- Workflow findings marked as future hardening are useful improvements, not automatic blockers.",
       overview.latestHealthReport ? `- Current health meaning: ${healthInterpretation(overview.latestHealthReport, overview.validationSummary)}` : "- No health report has been generated yet."
@@ -36,6 +37,9 @@ export function toMarkdown(overview: ProjectOverview, memory?: ProjectMemory) {
     "",
     "## Drift / Contradictions",
     overview.driftWarnings.map((item) => `- Severity ${item.severity}: ${item.description}`).join("\n") || "_No accepted drift warnings yet._",
+    "",
+    "## Docs / Copy Warnings",
+    overview.signals.filter((item) => item.signal_type === "docs-warning").map((item) => `- Severity ${item.severity}: ${item.label} (${item.source}) - ${item.description}`).join("\n") || "_No docs/copy warnings yet._",
     "",
     "## Folder Snapshots",
     overview.folderSnapshots.map((item) => `- ${item.timestamp}: ${item.folder_path} (${item.file_count} files, ${item.source})`).join("\n") || "_No folder snapshots yet._",
@@ -63,7 +67,7 @@ export function toMarkdown(overview: ProjectOverview, memory?: ProjectMemory) {
     "",
     "## Latest Health Report",
     overview.latestHealthReport
-      ? `${overview.latestHealthReport.summary}\n\nMeaning: ${healthInterpretation(overview.latestHealthReport, overview.validationSummary)}\n\nModel: ${overview.latestHealthReport.health_model_version || "legacy"}\n\n${list(overview.latestHealthReport.recommendations)}`
+      ? `${overview.latestHealthReport.summary}\n\nMeaning: ${healthInterpretation(overview.latestHealthReport, overview.validationSummary)}\n\nWhat prevents 100:\n${list(overview.latestHealthReport.health_blockers ?? [])}\n\nModel: ${overview.latestHealthReport.health_model_version || "legacy"}\n\n${list(overview.latestHealthReport.recommendations)}`
       : "_No health report generated yet._",
     "",
     "## Timeline",

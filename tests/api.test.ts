@@ -246,7 +246,9 @@ describe("project continuity api", () => {
     await request(app).post(`/api/projects/${projectId}/updates`).send({ note: "Decision: use current health scoring." }).expect(201);
 
     const health = await request(app).post(`/api/projects/${projectId}/reports/health`).send({}).expect(201);
-    expect(health.body.health_model_version).toBe("health-v2");
+    expect(health.body.health_model_version).toBe("health-v3");
+    expect(health.body.active_drift_count).toBe(0);
+    expect(health.body.summary).toContain("active drift");
 
     const projects = await request(app).get("/api/projects").expect(200);
     const project = projects.body.find((item: { id: string }) => item.id === projectId);

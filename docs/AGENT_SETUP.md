@@ -91,6 +91,16 @@ MCP tools:
 
 `get_project_memory` and `get_health_report` are read-only. `record_project_update` creates a pending draft through `/agent-updates`. It never accepts durable memory automatically and never mutates source files.
 
+## Launch Proof
+
+With the app running through `npm run dev`, run:
+
+```bash
+npm run proof:launch
+```
+
+This scans only `fixtures/azari-continuity-trial`, generates health, fetches packets through CLI and MCP, records draft-only updates through CLI and MCP, and confirms the imported fixture README was not modified.
+
 ## Example Agent Prompts
 
 ```text

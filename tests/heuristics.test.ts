@@ -46,7 +46,9 @@ describe("heuristic adapter", () => {
     expect(report.unresolved_branch_count).toBe(1);
     expect(report.blocked_task_count).toBe(1);
     expect(report.stale_assumption_count).toBe(1);
+    expect(report.active_drift_count).toBe(1);
     expect(report.contradiction_count).toBe(1);
+    expect(report.validation_issue_count).toBe(1);
     expect(report.recommendations.length).toBeGreaterThan(0);
   });
 
@@ -119,6 +121,83 @@ describe("heuristic adapter", () => {
     } satisfies ProjectOverview);
 
     expect(report.contradiction_count).toBe(0);
+    expect(report.active_drift_count).toBe(1);
     expect(report.drift_score).toBeGreaterThan(0);
+  });
+
+  it("separates docs warnings from active drift counts in health reports", async () => {
+    const adapter = new HeuristicAdapter();
+    const report = await adapter.generateHealthReport({
+      project: { id: "p1", name: "Docs Demo", description: "React Express SQLite app with CLI and MCP.", category: "software", status: "active", created_at: "", updated_at: "", goals: [], current_state_summary: "React Express SQLite app with CLI and MCP.", health_score: 0, tags: [] },
+      events: [],
+      decisions: [],
+      concepts: [],
+      branches: [],
+      tasks: [],
+      driftWarnings: [],
+      pendingDrafts: [],
+      folderSnapshots: [],
+      checks: [{ id: "c1", project_id: "p1", command: "npm test", check_type: "test", source: "package.json", confidence: 0.9, last_seen: "" }],
+      validationSummary: { id: "v1", project_id: "p1", status: "passing", primary_command: "npm test", detected_commands: [], last_failure_summary: "", source: "detected-checks", updated_at: "" },
+      signals: [{ id: "s1", project_id: "p1", signal_type: "docs-warning", label: "Product copy uses drift language", description: "Docs mention drift.", severity: 1, source: "README.md", timestamp: "" }],
+      workflowRuns: [],
+      sourceMemory: []
+    } satisfies ProjectOverview);
+
+    expect(report.active_drift_count).toBe(0);
+    expect(report.docs_warning_count).toBe(1);
+    expect(report.summary).toContain("0 active drift");
+    expect(report.summary).toContain("1 docs/copy");
+    expect(report.continuity_score).toBe(100);
+    expect(report.health_blockers).toEqual([]);
+  });
+
+  it("does not award 100 to minimal clean memory without passing validation and code grounding", async () => {
+    const adapter = new HeuristicAdapter();
+    const report = await adapter.generateHealthReport({
+      project: { id: "p1", name: "Thin Demo", description: "A product idea.", category: "software", status: "active", created_at: "", updated_at: "", goals: [], current_state_summary: "A product idea.", health_score: 0, tags: [] },
+      events: [],
+      decisions: [],
+      concepts: [],
+      branches: [],
+      tasks: [],
+      driftWarnings: [],
+      pendingDrafts: [],
+      folderSnapshots: [],
+      checks: [],
+      signals: [],
+      workflowRuns: [],
+      sourceMemory: []
+    } satisfies ProjectOverview);
+
+    expect(report.continuity_score).toBeLessThan(100);
+    expect(report.health_blockers).toContain("validation is not marked passing");
+    expect(report.health_blockers).toContain("summary/source memory is not code-grounded");
+  });
+
+  it("keeps noisy fixture checks from earning a perfect score", async () => {
+    const adapter = new HeuristicAdapter();
+    const report = await adapter.generateHealthReport({
+      project: { id: "p1", name: "Noisy Demo", description: "React Express SQLite app with CLI and MCP.", category: "software", status: "active", created_at: "", updated_at: "", goals: [], current_state_summary: "React Express SQLite app with CLI and MCP.", health_score: 0, tags: [] },
+      events: [],
+      decisions: [],
+      concepts: [],
+      branches: [],
+      tasks: [],
+      driftWarnings: [],
+      pendingDrafts: [],
+      folderSnapshots: [],
+      checks: [
+        { id: "c1", project_id: "p1", command: "npm test", check_type: "test", source: "package.json", confidence: 0.9, last_seen: "" },
+        { id: "c2", project_id: "p1", command: "npm run system_sweep", check_type: "validation", source: "fixtures/demo/package.json", confidence: 0.9, last_seen: "" }
+      ],
+      validationSummary: { id: "v1", project_id: "p1", status: "passing", primary_command: "npm test", detected_commands: [], last_failure_summary: "", source: "manual", updated_at: "" },
+      signals: [],
+      workflowRuns: [],
+      sourceMemory: []
+    } satisfies ProjectOverview);
+
+    expect(report.continuity_score).toBeLessThan(100);
+    expect(report.health_blockers?.some((item) => item.includes("noisy fixture/docs"))).toBe(true);
   });
 });

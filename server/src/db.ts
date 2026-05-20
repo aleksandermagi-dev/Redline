@@ -48,7 +48,7 @@ const json = {
   }
 };
 
-export const currentHealthModelVersion = "health-v2";
+export const currentHealthModelVersion = "health-v3";
 
 export function createDb(dbPath = process.env.PCA_DB_PATH ?? path.join(process.cwd(), "data", "project-continuity.sqlite")) {
   fs.mkdirSync(path.dirname(dbPath), { recursive: true });
@@ -285,6 +285,10 @@ function migrate(db: Database.Database) {
     ensureColumn(db, table, "archived_reason", "TEXT");
   }
   ensureColumn(db, "project_health_reports", "health_model_version", "TEXT");
+  ensureColumn(db, "project_health_reports", "active_drift_count", "INTEGER NOT NULL DEFAULT 0");
+  ensureColumn(db, "project_health_reports", "docs_warning_count", "INTEGER NOT NULL DEFAULT 0");
+  ensureColumn(db, "project_health_reports", "validation_issue_count", "INTEGER NOT NULL DEFAULT 0");
+  ensureColumn(db, "project_health_reports", "health_blockers", "TEXT NOT NULL DEFAULT '[]'");
   ensureColumn(db, "extraction_drafts", "dismissed_at", "TEXT");
   ensureColumn(db, "extraction_drafts", "dismissed_reason", "TEXT");
 }
@@ -728,6 +732,20 @@ export function createMemoryRepairPreview(db: AppDb, projectId: string): MemoryR
     }
   }
 
+  for (const signal of overview.signals) {
+    if (isLowValueSignal(signal.source, signal.signal_type)) {
+      actions.push({
+        id: `archive-signal:${signal.id}`,
+        action_type: "archive-signal",
+        title: "Archive low-value project signal",
+        description: `${signal.label} came from ${signal.source}; root code/config evidence should drive health and packets.`,
+        record_type: "signal",
+        record_id: signal.id,
+        severity: "info"
+      });
+    }
+  }
+
   for (const branch of overview.branches) {
     if (isReadmeProductNoise(`${branch.branch_name}\n${branch.description}\n${branch.current_summary}`)) {
       actions.push({
@@ -803,7 +821,7 @@ export function createMemoryRepairPreview(db: AppDb, projectId: string): MemoryR
 
   const rootSummary = bestRootSourceSummary([...overview.sourceMemory, ...pendingSources]);
   const projectText = `${overview.project.description}\n${overview.project.current_state_summary}`;
-  if (rootSummary && /^#?\s*Azari Continuity Trial/i.test(projectText) && !/azari/i.test(overview.project.name)) {
+  if (rootSummary && ((/^#?\s*Azari Continuity Trial/i.test(projectText) && !/azari/i.test(overview.project.name)) || isReadmeProductNoise(projectText) || !isCodeGroundedSummary(projectText))) {
     actions.push({
       id: "rebuild-summary:root-source",
       action_type: "rebuild-summary",
@@ -847,6 +865,8 @@ export function applyMemoryRepair(db: AppDb, projectId: string): MemoryRepairRes
         db.prepare("UPDATE source_memory_records SET archived_at = ?, archived_reason = ?, updated_at = ? WHERE project_id = ? AND id = ? AND archived_at IS NULL").run(timestamp, "Archived by Continuity QA repair.", timestamp, projectId, action.record_id);
       } else if (action.action_type === "archive-check" && action.record_id) {
         db.prepare("UPDATE project_checks SET archived_at = ?, archived_reason = ? WHERE project_id = ? AND id = ? AND archived_at IS NULL").run(timestamp, "Archived by Continuity QA repair.", projectId, action.record_id);
+      } else if (action.action_type === "archive-signal" && action.record_id) {
+        db.prepare("UPDATE project_signals SET archived_at = ?, archived_reason = ? WHERE project_id = ? AND id = ? AND archived_at IS NULL").run(timestamp, "Archived by Continuity QA repair.", projectId, action.record_id);
       } else if (action.action_type === "archive-branch" && action.record_id) {
         db.prepare("UPDATE branch_records SET archived_at = ?, archived_reason = ? WHERE project_id = ? AND id = ? AND archived_at IS NULL").run(timestamp, "Archived by Continuity QA repair.", projectId, action.record_id);
       } else if (action.action_type === "archive-task" && action.record_id) {
@@ -870,7 +890,7 @@ function isReadmeProductNoise(text: string) {
 
 function isGenericOrNestedValidationCheck(command: string, source: string) {
   return /(^|\/)(fixtures?|demo|demos|logs?|backup|backups|exports?|\.pytest_cache)(\/|$)/i.test(source)
-    || /^(system_sweep|validate|health check)$/i.test(command);
+    || /^(system_sweep|validate|health check|system_sweep or validation command referenced in docs)$/i.test(command);
 }
 
 function bestRootSourceSummary(records: SourceMemoryRecord[]) {
@@ -878,6 +898,15 @@ function bestRootSourceSummary(records: SourceMemoryRecord[]) {
     .filter((record) => record.source_kind === "markdown" && record.source_paths.some((sourcePath) => /(^|\/)readme\.md$/i.test(sourcePath)))
     .sort((a, b) => Math.min(...a.source_paths.map((sourcePath) => sourcePath.split("/").length)) - Math.min(...b.source_paths.map((sourcePath) => sourcePath.split("/").length)))
     [0];
+}
+
+function isLowValueSignal(source: string, type: ProjectSignal["signal_type"]) {
+  if (type === "docs-warning") return false;
+  return /^(fixtures?|site|tests|docs)\//i.test(source) || /^tests\//i.test(source);
+}
+
+function isCodeGroundedSummary(text: string) {
+  return /\b(client|server|shared|scripts|src-tauri|tauri|api|cli|mcp|react|express|sqlite|validation|package\.json|typescript)\b/i.test(text);
 }
 
 export function insertWorkflowRun(db: AppDb, run: WorkflowRun): WorkflowRun {
@@ -1086,9 +1115,9 @@ export function acceptExtraction(db: AppDb, projectId: string, runId: string, se
 
 export function insertHealthReport(db: AppDb, report: ProjectHealthReport) {
   db.prepare(`
-    INSERT INTO project_health_reports (id, project_id, continuity_score, drift_score, unresolved_branch_count, stale_assumption_count, blocked_task_count, contradiction_count, summary, recommendations, timestamp, health_model_version)
-    VALUES (@id, @project_id, @continuity_score, @drift_score, @unresolved_branch_count, @stale_assumption_count, @blocked_task_count, @contradiction_count, @summary, @recommendations, @timestamp, @health_model_version)
-  `).run({ ...report, recommendations: json.stringify(report.recommendations), health_model_version: report.health_model_version ?? currentHealthModelVersion });
+    INSERT INTO project_health_reports (id, project_id, continuity_score, drift_score, active_drift_count, unresolved_branch_count, stale_assumption_count, blocked_task_count, contradiction_count, docs_warning_count, validation_issue_count, health_blockers, summary, recommendations, timestamp, health_model_version)
+    VALUES (@id, @project_id, @continuity_score, @drift_score, @active_drift_count, @unresolved_branch_count, @stale_assumption_count, @blocked_task_count, @contradiction_count, @docs_warning_count, @validation_issue_count, @health_blockers, @summary, @recommendations, @timestamp, @health_model_version)
+  `).run({ ...report, recommendations: json.stringify(report.recommendations), health_blockers: json.stringify(report.health_blockers ?? []), health_model_version: report.health_model_version ?? currentHealthModelVersion });
   db.prepare("UPDATE projects SET health_score = ?, updated_at = ? WHERE id = ?").run(report.continuity_score, report.timestamp, report.project_id);
 }
 
@@ -1260,10 +1289,14 @@ function toHealth(row: Record<string, unknown>): ProjectHealthReport {
     project_id: String(row.project_id),
     continuity_score: Number(row.continuity_score),
     drift_score: Number(row.drift_score),
+    active_drift_count: Number(row.active_drift_count ?? 0),
     unresolved_branch_count: Number(row.unresolved_branch_count),
     stale_assumption_count: Number(row.stale_assumption_count),
     blocked_task_count: Number(row.blocked_task_count),
     contradiction_count: Number(row.contradiction_count),
+    docs_warning_count: Number(row.docs_warning_count ?? 0),
+    validation_issue_count: Number(row.validation_issue_count ?? 0),
+    health_blockers: json.parse(String(row.health_blockers ?? "[]"), []),
     summary: String(row.summary),
     recommendations: json.parse(String(row.recommendations ?? "[]"), []),
     timestamp: String(row.timestamp),

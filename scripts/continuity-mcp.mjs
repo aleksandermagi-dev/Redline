@@ -9,8 +9,9 @@ import {
   listProjects,
   recordProjectUpdate
 } from "./continuity-api.mjs";
+import { pathToFileURL } from "node:url";
 
-const tools = [
+export const tools = [
   {
     name: "list_projects",
     description: "List Continuity Layer projects available through the local API.",
@@ -98,7 +99,7 @@ const tools = [
   }
 ];
 
-async function callTool(name, args = {}) {
+export async function callTool(name, args = {}) {
   if (name === "list_projects") return listProjects();
   if (name === "get_context_packet") return getContextPacket(args.project, args.budget ?? "medium");
   if (name === "get_recent_changes") return getRecentChanges(args.project);
@@ -123,7 +124,7 @@ function error(id, code, message) {
   send({ jsonrpc: "2.0", id, error: { code, message } });
 }
 
-async function handle(request) {
+export async function handle(request) {
   if (request.method === "initialize") {
     result(request.id, {
       protocolVersion: "2024-11-05",
@@ -154,42 +155,48 @@ async function handle(request) {
   if (request.id !== undefined) error(request.id, -32601, `Method not found: ${request.method}`);
 }
 
-let buffer = Buffer.alloc(0);
-process.stdin.setEncoding("utf8");
-process.stdin.on("data", (chunk) => {
-  buffer = Buffer.concat([buffer, Buffer.from(chunk, "utf8")]);
-  while (buffer.length) {
-    const headerEnd = buffer.indexOf("\r\n\r\n");
-    if (headerEnd === -1) {
-      const newlineEnd = buffer.indexOf("\n");
-      if (newlineEnd === -1) return;
-      const line = buffer.subarray(0, newlineEnd).toString("utf8").trim();
-      buffer = buffer.subarray(newlineEnd + 1);
-      if (!line) continue;
+export function startStdioServer() {
+  let buffer = Buffer.alloc(0);
+  process.stdin.setEncoding("utf8");
+  process.stdin.on("data", (chunk) => {
+    buffer = Buffer.concat([buffer, Buffer.from(chunk, "utf8")]);
+    while (buffer.length) {
+      const headerEnd = buffer.indexOf("\r\n\r\n");
+      if (headerEnd === -1) {
+        const newlineEnd = buffer.indexOf("\n");
+        if (newlineEnd === -1) return;
+        const line = buffer.subarray(0, newlineEnd).toString("utf8").trim();
+        buffer = buffer.subarray(newlineEnd + 1);
+        if (!line) continue;
+        try {
+          void handle(JSON.parse(line));
+        } catch (err) {
+          error(null, -32700, err instanceof Error ? err.message : String(err));
+        }
+        continue;
+      }
+      const header = buffer.subarray(0, headerEnd).toString("utf8");
+      const lengthMatch = header.match(/Content-Length:\s*(\d+)/i);
+      if (!lengthMatch) {
+        error(null, -32700, "Missing Content-Length header.");
+        buffer = buffer.subarray(headerEnd + 4);
+        continue;
+      }
+      const length = Number(lengthMatch[1]);
+      const bodyStart = headerEnd + 4;
+      const bodyEnd = bodyStart + length;
+      if (buffer.length < bodyEnd) return;
+      const body = buffer.subarray(bodyStart, bodyEnd).toString("utf8");
+      buffer = buffer.subarray(bodyEnd);
       try {
-        void handle(JSON.parse(line));
+        void handle(JSON.parse(body));
       } catch (err) {
         error(null, -32700, err instanceof Error ? err.message : String(err));
       }
-      continue;
     }
-    const header = buffer.subarray(0, headerEnd).toString("utf8");
-    const lengthMatch = header.match(/Content-Length:\s*(\d+)/i);
-    if (!lengthMatch) {
-      error(null, -32700, "Missing Content-Length header.");
-      buffer = buffer.subarray(headerEnd + 4);
-      continue;
-    }
-    const length = Number(lengthMatch[1]);
-    const bodyStart = headerEnd + 4;
-    const bodyEnd = bodyStart + length;
-    if (buffer.length < bodyEnd) return;
-    const body = buffer.subarray(bodyStart, bodyEnd).toString("utf8");
-    buffer = buffer.subarray(bodyEnd);
-    try {
-      void handle(JSON.parse(body));
-    } catch (err) {
-      error(null, -32700, err instanceof Error ? err.message : String(err));
-    }
-  }
-});
+  });
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  startStdioServer();
+}

@@ -263,11 +263,51 @@ export function detectSignals(files: FolderSnapshotFile[], checks = detectChecks
   if (!checks.some((check) => ["test", "validation"].includes(check.check_type))) {
     signals.push({ signal_type: "stability-risk", label: "No validation check detected", description: "No test, validation, health, or sweep command was detected.", severity: 3, source: "project scan" });
   }
+  signals.push(...detectDocsWarnings(files));
   const stacks = detectStack(files);
   for (const stack of stacks) {
     signals.push({ signal_type: "stack", label: stack, description: `${stack} project signal detected.`, severity: 1, source: "project scan" });
   }
   return signals.slice(0, 14);
+}
+
+function detectDocsWarnings(files: FolderSnapshotFile[]): SignalDraft[] {
+  return files
+    .filter((file) => isDocsEvidencePath(file.path) && file.excerpt)
+    .flatMap((file): SignalDraft[] => {
+      const excerpt = file.excerpt ?? "";
+      if (isProductCopyDriftLanguage(excerpt)) {
+        return [{
+          signal_type: "docs-warning",
+          label: "Product copy uses drift language",
+          description: "Docs or launch copy mention drift/change language. This is tracked separately from true code/project drift.",
+          severity: 1,
+          source: file.path
+        }];
+      }
+      if (/deprecated|outdated|old command|no longer accurate|TODO update docs|docs drift/i.test(excerpt)) {
+        return [{
+          signal_type: "docs-warning",
+          label: "Docs may need review",
+          description: "Documentation contains outdated/TODO language. Review separately from active project drift.",
+          severity: 2,
+          source: file.path
+        }];
+      }
+      return [];
+    })
+    .filter((signal, index, all) => all.findIndex((item) => item.label === signal.label && item.source === signal.source) === index)
+    .slice(0, 4);
+}
+
+function isDocsEvidencePath(filePath: string) {
+  const lower = normalizePath(filePath).toLowerCase();
+  return /(^|\/)(readme\.md|readme\.txt)$/.test(lower) || lower.startsWith("docs/") || lower.startsWith("site/");
+}
+
+function isProductCopyDriftLanguage(text: string) {
+  return /drift risks?|why it changed|long-running,?\s+evolving work|stop re-explaining|compact continuity packets|shared project memory/i.test(text)
+    && /continuity layer|project memory|ai builders|early access/i.test(text);
 }
 
 function commandLines(text: string, source: string): CheckDraft[] {
