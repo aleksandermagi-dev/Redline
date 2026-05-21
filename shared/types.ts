@@ -246,11 +246,13 @@ export interface ProjectImportResult {
 }
 
 export type ContinuityBudget = "small" | "medium" | "large";
+export type ContinuityPacketMode = "default" | "coding-agent";
 
 export interface ContinuityPacket {
   project_id: string;
   project_name: string;
   budget: ContinuityBudget;
+  mode?: ContinuityPacketMode;
   generated_at: string;
   summary: string;
   current_state: string;
@@ -272,6 +274,15 @@ export interface ContinuityPacket {
     recommendation: string;
   }>;
   recommended_next_review: string;
+  coding_agent_focus?: {
+    project_purpose: string;
+    current_architecture: string;
+    relevant_files: string[];
+    validation_command: string;
+    constraints_and_safety: string[];
+    next_files_to_inspect: string[];
+    do_not_touch_or_assume: string[];
+  };
   provenance: {
     event_count: number;
     decision_count: number;
@@ -397,6 +408,8 @@ export interface WorkflowFinding {
   recommendation: string;
   evidence_grade?: WorkflowEvidenceGrade;
   stability_impact?: WorkflowStabilityImpact;
+  authority_boundary?: string;
+  smallest_safe_fix?: string;
   suggested_verification?: string;
   already_covered_by?: string[];
   audit_memory_status?: WorkflowAuditMemoryStatus;
@@ -407,6 +420,7 @@ export interface WorkflowFinding {
 export interface WorkflowOutput {
   summary: string;
   executive_verdict?: string;
+  scope_boundary?: string;
   engineer_appendix?: string;
   patch_priority_order?: string[];
   findings: WorkflowFinding[];

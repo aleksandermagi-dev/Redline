@@ -22,6 +22,18 @@ set CONTINUITY_API_URL=http://127.0.0.1:8787
 
 ## CLI
 
+Start a coding-agent session from a project folder:
+
+```bash
+npm run continuity -- agent-start --path "C:\Users\you\Projects\Astra" --budget small
+```
+
+This scans the folder, resolves or tracks the matching Continuity project, refreshes available health/validation memory through the API, and prints a coding-agent packet. If the API is down, use:
+
+```bash
+npm run continuity -- packet --path "C:\Users\you\Projects\Astra" --offline --mode coding-agent --budget small
+```
+
 List projects:
 
 ```bash
@@ -32,6 +44,7 @@ Get a continuity packet:
 
 ```bash
 npm run continuity -- packet --project "Project name" --budget small
+npm run continuity -- packet --project "Project name" --budget small --mode coding-agent
 ```
 
 Get recent changes:
@@ -68,7 +81,39 @@ Record an agent update as a draft:
 
 ```bash
 npm run continuity -- update --project "Project name" --note "Decision: keep writes review-safe." --source codex
+npm run continuity -- update --path "C:\Users\you\Projects\Astra" --note "Implemented PR-native workflow. Tests: pytest passed." --source codex
 ```
+
+Check API startup and review state:
+
+```bash
+npm run continuity -- doctor
+npm run continuity -- server status
+npm run continuity -- review-status --path "C:\Users\you\Projects\Astra"
+```
+
+Write an explicit handoff Markdown file:
+
+```bash
+npm run continuity -- handoff --path "C:\Users\you\Projects\Astra" --out "C:\Users\you\Desktop\astra-handoff.md" --offline
+```
+
+`handoff` writes only when `--out` is provided. `update --path` creates a review-required draft through the API and does not accept durable memory automatically.
+
+## Scan Hygiene
+
+Scans always downrank or skip heavy/generated folders such as `outputs/`, `build/`, `dist/`, `__pycache__/`, `.pytest_cache/`, `.cache/`, `node_modules/`, `.venv/`, `venv/`, `.next/`, `target/`, and `coverage/`.
+
+Projects can add `.continuityignore` for local scan cleanup:
+
+```text
+# Generated artifacts
+outputs/
+build/
+*.pyc
+```
+
+The ignore syntax supports blank lines, `#` comments, folder patterns ending in `/`, exact relative paths, and simple `*` globs.
 
 ## MCP
 

@@ -1,4 +1,4 @@
-import { execFile } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
@@ -120,5 +120,58 @@ describe("launch agent proof", () => {
       if (previousApiUrl === undefined) delete process.env.CONTINUITY_API_URL;
       else process.env.CONTINUITY_API_URL = previousApiUrl;
     }
+  });
+
+  it("supports coding-agent CLI flows by path, offline fallback, handoff, and review status", async () => {
+    const baseUrl = await startTestServer();
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "pca-astra-cli-"));
+    tempRoots.push(root);
+    fs.mkdirSync(path.join(root, "astra"));
+    fs.mkdirSync(path.join(root, "outputs"));
+    fs.mkdirSync(path.join(root, "__pycache__"));
+    fs.writeFileSync(path.join(root, "README.md"), "# Astra\nA Python coding assistant workflow project.");
+    fs.writeFileSync(path.join(root, "pyproject.toml"), "[project]\nname = \"astra\"\n");
+    fs.writeFileSync(path.join(root, "requirements.txt"), "pytest\n");
+    fs.writeFileSync(path.join(root, "astra", "main.py"), "def run():\n    return 'ok'\n");
+    fs.writeFileSync(path.join(root, "outputs", "generated.md"), "generated");
+    fs.writeFileSync(path.join(root, ".continuityignore"), "outputs/\n*.pyc\n");
+    execFileSync("git", ["init"], { cwd: root, stdio: "ignore" });
+    execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: root, stdio: "ignore" });
+    execFileSync("git", ["config", "user.name", "Test User"], { cwd: root, stdio: "ignore" });
+    execFileSync("git", ["add", "."], { cwd: root, stdio: "ignore" });
+    execFileSync("git", ["commit", "-m", "initial"], { cwd: root, stdio: "ignore" });
+    fs.writeFileSync(path.join(root, "astra", "main.py"), "def run():\n    return 'ready'\n");
+
+    const offline = await cli<{ offline_scan_derived: boolean; validation_command: string; relevant_files: string[]; changed_files: string[] }>(baseUrl, "packet", ["--path", root, "--offline", "--mode", "coding-agent", "--budget", "small"]);
+    expect(offline.offline_scan_derived).toBe(true);
+    expect(offline.validation_command).toBe("pytest");
+    expect(offline.relevant_files.some((file) => file.includes("outputs"))).toBe(false);
+    expect(offline.changed_files).toContain("astra/main.py");
+
+    const started = await cli<{ project: { id: string }; packet: { mode: string; coding_agent_focus?: unknown } }>(baseUrl, "agent-start", ["--path", root, "--budget", "small"]);
+    expect(started.packet.mode).toBe("coding-agent");
+    expect(started.packet.coding_agent_focus).toBeDefined();
+
+    const again = await cli<{ project: { id: string } }>(baseUrl, "agent-start", ["--path", root, "--budget", "small"]);
+    expect(again.project.id).toBe(started.project.id);
+    const projects = await cli<Array<unknown>>(baseUrl, "projects");
+    expect(projects).toHaveLength(1);
+
+    const update = await cli<{ review_required: boolean }>(baseUrl, "update", ["--path", root, "--note", "Decision: path updates remain draft-only.", "--source", "codex"]);
+    expect(update.review_required).toBe(true);
+
+    const review = await cli<{ pending_drafts: number; stale_health_report: boolean }>(baseUrl, "review-status", ["--path", root]);
+    expect(review.pending_drafts).toBeGreaterThan(0);
+    expect(typeof review.stale_health_report).toBe("boolean");
+
+    const summary = await cli<{ source: string; detected_checks: unknown[]; changed_files: string[] }>(baseUrl, "session-summary", ["--path", root]);
+    expect(summary.detected_checks.length).toBeGreaterThan(0);
+    expect(summary.changed_files).toContain("astra/main.py");
+
+    const out = path.join(root, "handoff.md");
+    const handoff = await cli<{ wrote: string; source_files_modified: boolean }>(baseUrl, "handoff", ["--path", root, "--out", out, "--offline"]);
+    expect(handoff.wrote).toBe(out);
+    expect(handoff.source_files_modified).toBe(false);
+    expect(fs.readFileSync(out, "utf8")).toContain("Continuity Handoff");
   });
 });

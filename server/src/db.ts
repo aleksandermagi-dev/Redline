@@ -747,12 +747,12 @@ export function createMemoryRepairPreview(db: AppDb, projectId: string): MemoryR
   }
 
   for (const branch of overview.branches) {
-    if (isReadmeProductNoise(`${branch.branch_name}\n${branch.description}\n${branch.current_summary}`)) {
+    if (isReadmeProductNoise(`${branch.branch_name}\n${branch.description}\n${branch.current_summary}`) || isPytestCacheNoise(`${branch.branch_name}\n${branch.description}\n${branch.current_summary}`)) {
       actions.push({
         id: `archive-branch:${branch.id}`,
         action_type: "archive-branch",
-        title: "Archive README-derived fake branch",
-        description: "This branch looks like product framing from a README, not a real unresolved path.",
+        title: "Archive README/cache-derived fake branch",
+        description: "This branch looks like product framing or generated cache text, not a real unresolved path.",
         record_type: "branch",
         record_id: branch.id,
         severity: "warning"
@@ -761,7 +761,7 @@ export function createMemoryRepairPreview(db: AppDb, projectId: string): MemoryR
   }
 
   for (const task of overview.tasks) {
-    if (isReadmeProductNoise(`${task.task}\n${task.rationale}`)) {
+    if (isReadmeProductNoise(`${task.task}\n${task.rationale}`) || isPytestCacheNoise(`${task.task}\n${task.rationale}`)) {
       actions.push({
         id: `archive-task:${task.id}`,
         action_type: "archive-task",
@@ -794,6 +794,7 @@ export function createMemoryRepairPreview(db: AppDb, projectId: string): MemoryR
   for (const source of pendingSources) {
     const key = sourceMemoryKey(source);
     const nestedFixtureOnly = source.source_paths.length > 0 && source.source_paths.every((sourcePath) => /^fixtures?\//i.test(sourcePath));
+    const generatedOnly = source.source_paths.length > 0 && source.source_paths.every((sourcePath) => isGeneratedMemoryPath(sourcePath));
     if (!rootIsFixture && nestedFixtureOnly) {
       actions.push({
         id: `archive-source:${source.id}`,
@@ -803,6 +804,16 @@ export function createMemoryRepairPreview(db: AppDb, projectId: string): MemoryR
         record_type: "source",
         record_id: source.id,
         severity: "info"
+      });
+    } else if (generatedOnly || isPytestCacheNoise(`${source.title}\n${source.summary}`)) {
+      actions.push({
+        id: `archive-source:${source.id}`,
+        action_type: "archive-source",
+        title: "Archive generated/cache source summary",
+        description: `${source.title} came from generated cache/output evidence and should not drive project memory.`,
+        record_type: "source",
+        record_id: source.id,
+        severity: "warning"
       });
     } else if (seenSources.has(key)) {
       actions.push({
@@ -821,7 +832,7 @@ export function createMemoryRepairPreview(db: AppDb, projectId: string): MemoryR
 
   const rootSummary = bestRootSourceSummary([...overview.sourceMemory, ...pendingSources]);
   const projectText = `${overview.project.description}\n${overview.project.current_state_summary}`;
-  if (rootSummary && ((/^#?\s*Azari Continuity Trial/i.test(projectText) && !/azari/i.test(overview.project.name)) || isReadmeProductNoise(projectText) || !isCodeGroundedSummary(projectText))) {
+  if (rootSummary && ((/^#?\s*Azari Continuity Trial/i.test(projectText) && !/azari/i.test(overview.project.name)) || isReadmeProductNoise(projectText) || isPytestCacheNoise(projectText) || !isCodeGroundedSummary(projectText))) {
     actions.push({
       id: "rebuild-summary:root-source",
       action_type: "rebuild-summary",
@@ -888,16 +899,24 @@ function isReadmeProductNoise(text: string) {
   return /tracks? not just what changed|why it changed|why your project evolved|shared project memory|local-first project continuity|continuity layer is|long-running,? evolving work|stop re-explaining your project/i.test(text);
 }
 
+function isPytestCacheNoise(text: string) {
+  return /pytest cache directory|--lf|--ff|cache fixture|do not commit this to version control/i.test(text);
+}
+
 function isGenericOrNestedValidationCheck(command: string, source: string) {
-  return /(^|\/)(fixtures?|demo|demos|logs?|backup|backups|exports?|\.pytest_cache)(\/|$)/i.test(source)
+  return isGeneratedMemoryPath(source)
     || /^(system_sweep|validate|health check|system_sweep or validation command referenced in docs)$/i.test(command);
 }
 
 function bestRootSourceSummary(records: SourceMemoryRecord[]) {
   return records
-    .filter((record) => record.source_kind === "markdown" && record.source_paths.some((sourcePath) => /(^|\/)readme\.md$/i.test(sourcePath)))
+    .filter((record) => record.source_kind === "markdown" && record.source_paths.some((sourcePath) => /(^|\/)readme\.md$/i.test(sourcePath) && !isGeneratedMemoryPath(sourcePath)))
     .sort((a, b) => Math.min(...a.source_paths.map((sourcePath) => sourcePath.split("/").length)) - Math.min(...b.source_paths.map((sourcePath) => sourcePath.split("/").length)))
     [0];
+}
+
+function isGeneratedMemoryPath(source: string) {
+  return /(^|\/)(fixtures?|demo|demos|logs?|backup|backups|exports?|outputs?|\.pytest_cache|__pycache__|coverage|dist|build|data)(\/|$)/i.test(source.replace(/\\/g, "/"));
 }
 
 function isLowValueSignal(source: string, type: ProjectSignal["signal_type"]) {

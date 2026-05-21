@@ -77,6 +77,10 @@ describe("workflow modules", () => {
     expect(output.findings[0].evidence[0]).toContain("FAIL");
     expect(output.findings.some((finding) => finding.lane === "memory-retrieval")).toBe(true);
     expect(output.findings.some((finding) => finding.already_covered_by?.includes("npm test"))).toBe(true);
+    expect(output.scope_boundary).toContain("Validation partner only");
+    expect(output.findings[0].authority_boundary).toBe("continuity memory retrieval authority");
+    expect(output.findings[0].smallest_safe_fix).toContain("failing behavior");
+    expect(output.findings[0].evidence[0]).toContain("validation-report:L1");
     expect(output.findings.every((finding) => finding.audit_memory_status)).toBe(true);
     expect(output.findings.every((finding) => finding.result_meaning)).toBe(true);
   });
@@ -91,6 +95,24 @@ describe("workflow modules", () => {
     expect(output.findings.some((finding) => finding.title.includes("Legacy or alias surface appears intentional"))).toBe(true);
     expect(output.findings.some((finding) => finding.title.includes("Tool authority boundary"))).toBe(true);
     expect(output.findings.every((finding) => finding.stability_impact !== "blocks-current-stability")).toBe(true);
+  });
+
+  it("states Azari is healthy overall while separating future risks from current blockers", () => {
+    const output = runWorkflowModule("systems-auditor", {
+      ...overview(),
+      project: { ...overview().project, name: "Azari" },
+      checks: [{ id: "c1", project_id: "p1", command: "pytest", check_type: "test", source: "pyproject.toml", confidence: 0.9, last_seen: "" }]
+    }, {
+      validationReport: "PASS: pytest completed successfully.",
+      context: "TODO: consider a future routing cleanup after release.",
+      lane: "general"
+    });
+
+    expect(output.executive_verdict).toContain("Azari is healthy overall");
+    expect(output.findings.some((finding) => finding.evidence_grade === "future-risk")).toBe(true);
+    expect(output.findings.some((finding) => finding.stability_impact === "blocks-current-stability")).toBe(false);
+    expect(output.engineer_appendix).toContain("Already covered by: pytest");
+    expect(output.engineer_appendix).toContain("context:L1");
   });
 
   it("uses prior Systems Auditor runs as audit memory", () => {

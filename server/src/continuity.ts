@@ -1,6 +1,7 @@
 import type {
   BenchmarkProfile,
   ContinuityBudget,
+  ContinuityPacketMode,
   ContinuityPacket,
   DecisionRecord,
   ProjectOverview,
@@ -32,7 +33,7 @@ export const azariContinuityTrial: BenchmarkProfile = {
   expected_checks: ["test", "validation", "build"]
 };
 
-export function createContinuityPacket(overview: ProjectOverview, budget: ContinuityBudget): ContinuityPacket {
+export function createContinuityPacket(overview: ProjectOverview, budget: ContinuityBudget, mode: ContinuityPacketMode = "default"): ContinuityPacket {
   const limits = budgetLimits[budget];
   const risks = [
     ...overview.driftWarnings.map((warning) => ({
@@ -89,6 +90,7 @@ export function createContinuityPacket(overview: ProjectOverview, budget: Contin
     project_id: overview.project.id,
     project_name: overview.project.name,
     budget,
+    mode,
     generated_at: now(),
     summary: trim(summaryFor(overview), limits.chars),
     current_state: trim(overview.project.current_state_summary || overview.project.description || "No accepted project summary yet.", limits.chars),
@@ -116,6 +118,9 @@ export function createContinuityPacket(overview: ProjectOverview, budget: Contin
     },
     approximate_tokens: 0
   };
+  if (mode === "coding-agent") {
+    packet.coding_agent_focus = codingAgentFocus(overview);
+  }
   packet.approximate_tokens = estimateTokens(packet);
   return packet;
 }
@@ -179,6 +184,37 @@ function nextReview(overview: ProjectOverview, risks: ContinuityPacket["drift_an
   const validation = overview.checks.find((check) => ["test", "validation"].includes(check.check_type));
   if (validation) return `Recommended verification command: ${validation.command}`;
   return "Add or refresh project context, then generate a health report.";
+}
+
+function codingAgentFocus(overview: ProjectOverview): NonNullable<ContinuityPacket["coding_agent_focus"]> {
+  const snapshots = overview.folderSnapshots.flatMap((snapshot) => snapshot.files ?? []);
+  const relevantFiles = Array.from(new Set([
+    ...overview.checks.map((check) => check.source),
+    ...snapshots.map((file) => file.path).filter((file) => /(^|\/)(readme\.md|pyproject\.toml|package\.json|requirements\.txt|cargo\.toml|src|app\.py|main\.py|client|server|shared|scripts|tests?)/i.test(file))
+  ])).filter(Boolean).slice(0, 12);
+  const validation = overview.validationSummary?.primary_command
+    || overview.checks.find((check) => ["test", "validation"].includes(check.check_type))?.command
+    || overview.checks[0]?.command
+    || "No validation command detected.";
+  const constraints = [
+    "Agent updates must remain draft-only until reviewed.",
+    "Do not mutate source files unless explicitly asked.",
+    overview.validationSummary ? `Validation status: ${overview.validationSummary.status}.` : "Validation status is unknown until refreshed."
+  ];
+  const risks = overview.driftWarnings.slice(0, 3).map((warning) => `${warning.drift_type}: ${warning.description}`);
+  return {
+    project_purpose: trim(overview.project.current_state_summary || overview.project.description || overview.project.name, 500),
+    current_architecture: overview.signals.filter((signal) => ["stack", "entrypoint", "architecture"].includes(signal.signal_type)).slice(0, 6).map((signal) => `${signal.label}: ${signal.description}`).join(" ") || "Architecture needs source review.",
+    relevant_files: relevantFiles,
+    validation_command: validation,
+    constraints_and_safety: constraints,
+    next_files_to_inspect: relevantFiles.slice(0, 6),
+    do_not_touch_or_assume: [
+      "Do not assume generated folders are source truth.",
+      "Do not accept pending memory automatically.",
+      ...risks
+    ].slice(0, 8)
+  };
 }
 
 function trim(value: string | undefined, max: number) {

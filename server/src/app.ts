@@ -157,13 +157,42 @@ export function createApp(db: AppDb = createDb()) {
     const overview = getOverview(db, req.params.id);
     if (!overview) return res.status(404).json({ error: "Project not found" });
     const budget = z.enum(["small", "medium", "large"]).default("medium").parse(req.query.budget ?? "medium");
-    res.json(createContinuityPacket(overview, budget));
+    const mode = z.enum(["default", "coding-agent"]).default("default").parse(req.query.mode ?? "default");
+    res.json(createContinuityPacket(overview, budget, mode));
   });
 
   app.get("/api/projects/:id/memory", (req, res) => {
     const memory = getProjectMemory(db, req.params.id);
     if (!memory) return res.status(404).json({ error: "Project not found" });
     res.json(memory);
+  });
+
+  app.get("/api/projects/:id/review-status", (req, res) => {
+    const overview = getOverview(db, req.params.id);
+    if (!overview) return res.status(404).json({ error: "Project not found" });
+    const repair = createMemoryRepairPreview(db, req.params.id);
+    const staleHealth = !overview.latestHealthReport || overview.latestHealthReport.health_model_version !== "health-v3";
+    const noisyDrafts = overview.pendingDrafts.filter((draft) => {
+      const text = JSON.stringify(draft.payload).toLowerCase();
+      return /folder snapshot|fixtures?|outputs?|dist|build|__pycache__|\.pytest_cache/.test(text);
+    });
+    res.json({
+      project_id: overview.project.id,
+      project_name: overview.project.name,
+      pending_agent_updates: overview.pendingDrafts.filter((draft) => draft.payload.decisions.some((decision) => /agent|codex|mcp|cli/i.test(decision.source ?? ""))).length,
+      pending_drafts: overview.pendingDrafts.length,
+      pending_decision_suggestions: overview.pendingDrafts.reduce((total, draft) => total + draft.payload.decisions.length, 0),
+      stale_health_report: staleHealth,
+      noisy_scan_drafts: noisyDrafts.length,
+      memory_repair_recommendations: repair?.actions.length ?? 0,
+      next_action: staleHealth
+        ? "Generate a fresh Project Health report."
+        : overview.pendingDrafts.length
+          ? "Review pending drafts before relying on durable memory."
+          : repair?.actions.length
+            ? "Review Continuity QA repair recommendations."
+            : "No immediate review blocker found."
+    });
   });
 
   app.post("/api/projects/:id/memory/:type/:recordId/archive", (req, res) => {

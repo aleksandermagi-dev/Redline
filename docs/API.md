@@ -135,6 +135,7 @@ Warnings are advisory. Users can still track candidates after reviewing evidence
 | `POST` | `/api/projects/:id/validation/refresh` | Rebuild validation memory from detected checks or a supplied status/failure. |
 | `GET` | `/api/projects/:id/export?format=markdown` | Export a Markdown report. |
 | `GET` | `/api/projects/:id/export?format=json` | Export full JSON overview. |
+| `GET` | `/api/projects/:id/review-status` | Compact pending/stale/noisy-memory status for agent and human review. |
 
 Detected checks are recommendations only. The app does not run discovered commands automatically. Validation summary consolidates repeated checks into one project verification record for the Validation tab, packets, and exports.
 
@@ -145,10 +146,13 @@ Detected checks are recommendations only. The app does not run discovered comman
 | `GET` | `/api/projects/:id/context-packet?budget=small` | Compact packet for quick handoff. |
 | `GET` | `/api/projects/:id/context-packet?budget=medium` | Balanced packet. |
 | `GET` | `/api/projects/:id/context-packet?budget=large` | More detailed packet. |
+| `GET` | `/api/projects/:id/context-packet?budget=small&mode=coding-agent` | Implementation-focused packet for coding agents. |
 | `GET` | `/api/projects/:id/decisions/relevant?topic=...` | Topic-scored decision lookup. |
 | `GET` | `/api/projects/:id/recent-changes` | Recent timeline changes. |
 
 Continuity packets include project state, recent changes, active decisions, unresolved branches, active tasks, detected checks, drift/stability risks, next review recommendation, and provenance counts.
+
+`mode=coding-agent` keeps the default packet shape compatible and adds a `coding_agent_focus` section with project purpose, architecture, relevant files/directories, exact validation command, constraints, next likely files to inspect, and assumptions not to make.
 
 ## Memory And Soft Archive
 
@@ -188,17 +192,28 @@ The CLI and MCP server use the local HTTP API. Start the API first with `npm run
 CLI commands:
 
 ```bash
+npm run continuity -- agent-start --path "C:\Users\you\Projects\Astra" --budget small
+npm run continuity -- packet --path "C:\Users\you\Projects\Astra" --offline --mode coding-agent --budget small
 npm run continuity -- projects
 npm run continuity -- packet --project "Project name" --budget small
+npm run continuity -- packet --project "Project name" --budget small --mode coding-agent
 npm run continuity -- recent --project "Project name"
 npm run continuity -- decisions --project "Project name" --topic "workflow modules"
 npm run continuity -- checks --project "Project name"
 npm run continuity -- health --project "Project name"
 npm run continuity -- memory --project "Project name"
 npm run continuity -- update --project "Project name" --note "Update text" --source codex
+npm run continuity -- update --path "C:\Users\you\Projects\Astra" --note "Update text" --source codex
+npm run continuity -- review-status --path "C:\Users\you\Projects\Astra"
+npm run continuity -- session-summary --path "C:\Users\you\Projects\Astra"
+npm run continuity -- handoff --path "C:\Users\you\Projects\Astra" --out "C:\Users\you\Desktop\handoff.md" --offline
+npm run continuity -- doctor
+npm run continuity -- server status
 ```
 
-The API URL defaults to `http://127.0.0.1:8787`. Override it with `CONTINUITY_API_URL`.
+The API URL defaults to `http://127.0.0.1:8787`. Override it with `CONTINUITY_API_URL`. `doctor` reports reachability, the expected port, port owner, Continuity server processes, and log paths. `server start` writes logs under the system temp directory and `server stop` only stops a CLI-managed server process.
+
+Offline packet generation scans local files directly, marks output as `offline_scan_derived: true`, and does not mutate project files. Handoff files are written only when `--out` is explicit.
 
 MCP stdio server:
 
@@ -217,7 +232,7 @@ MCP tools:
 - `get_project_memory`
 - `record_project_update`
 
-`get_project_memory` and `get_health_report` are read-only. `record_project_update` calls `/agent-updates`, creates a pending draft, and never accepts durable memory automatically. No CLI or MCP command mutates imported project files.
+`get_context_packet` accepts optional `mode: "coding-agent"`. `get_project_memory` and `get_health_report` are read-only. `record_project_update` calls `/agent-updates`, creates a pending draft, and never accepts durable memory automatically. No CLI or MCP command mutates imported project files.
 
 ## Workflow Modules
 
@@ -276,7 +291,7 @@ Run Systems Auditor:
 }
 ```
 
-Systems Auditor inspects validation reports first, then project checks, health reports, snapshots, patch text, and context. Findings include evidence grade, stability impact, suggested verification, coverage, prior-audit memory status, and lane. It produces both an executive verdict and engineer appendix.
+Systems Auditor is a validation partner, not a primary patch author. It inspects validation reports first, then project checks, health reports, snapshots, patch text, and context. Findings include evidence grade (`confirmed`, `suspected`, or `future-risk`), stability impact, authority boundary, smallest safe fix, exact evidence references, suggested verification, coverage, prior-audit memory status, and lane. It should separate current blockers from future hardening and explicitly say when the project, including Azari-style systems, is healthy overall.
 
 Workflow acceptance creates normal continuity records such as events, unresolved branch suggestions, drift warnings, and reviewed implementation guidance. It does not mutate imported project files; applying a patch or fix remains a separate explicit action by a human or AI agent.
 

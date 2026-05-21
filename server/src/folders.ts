@@ -29,6 +29,7 @@ export const ignoredDirs = new Set([
   ".git",
   "dist",
   "build",
+  "outputs",
   ".next",
   ".vite",
   "coverage",
@@ -43,6 +44,23 @@ export const ignoredDirs = new Set([
 export const maxFiles = 80;
 export const maxExcerpt = 1600;
 
+export interface IgnoreMatcher {
+  ignored(filePath: string, isDirectory?: boolean): boolean;
+  customPatternCount: number;
+}
+
+export function createIgnoreMatcher(root?: string): IgnoreMatcher {
+  const patterns = root ? readContinuityIgnore(root) : [];
+  return {
+    customPatternCount: patterns.length,
+    ignored(filePath: string, isDirectory = false) {
+      const normalized = filePath.replace(/\\/g, "/").replace(/^\/+/, "");
+      if (normalized.split("/").some((part) => isIgnoredPathPart(part))) return true;
+      return patterns.some((pattern) => matchesIgnorePattern(normalized, pattern, isDirectory));
+    }
+  };
+}
+
 export interface BrowserFolderFileInput {
   path: string;
   size: number;
@@ -50,7 +68,8 @@ export interface BrowserFolderFileInput {
 }
 
 export function createSnapshotFromBrowserSelection(projectId: string, folderName: string, files: BrowserFolderFileInput[]): FolderSnapshot {
-  const normalized = files.filter((file) => !hasIgnoredPathSegment(file.path)).slice(0, maxFiles).map((file) => ({
+  const matcher = createIgnoreMatcher();
+  const normalized = files.filter((file) => !matcher.ignored(file.path)).slice(0, maxFiles).map((file) => ({
     path: file.path,
     size: file.size,
     kind: isTextPath(file.path) ? "text" as const : "binary" as const,
@@ -74,7 +93,8 @@ export function createSnapshotFromLocalPath(projectId: string, folderPath: strin
   const stat = fs.statSync(root);
   if (!stat.isDirectory()) throw new Error("Folder path must point to a directory.");
   const files: FolderSnapshotFile[] = [];
-  walk(root, root, files);
+  const matcher = createIgnoreMatcher(root);
+  walk(root, root, files, matcher);
   return buildSnapshot(projectId, root, "local-path", files, files.length);
 }
 
@@ -103,7 +123,7 @@ export function snapshotToUpdateNote(snapshot: FolderSnapshot) {
   ].join("\n").trim();
 }
 
-function walk(root: string, dir: string, files: FolderSnapshotFile[]) {
+function walk(root: string, dir: string, files: FolderSnapshotFile[], matcher: IgnoreMatcher) {
   if (files.length >= maxFiles) return;
   let entries: fs.Dirent[];
   try {
@@ -117,7 +137,7 @@ function walk(root: string, dir: string, files: FolderSnapshotFile[]) {
     const fullPath = path.join(dir, entry.name);
     const relative = path.relative(root, fullPath).replace(/\\/g, "/");
     if (entry.isDirectory()) {
-      if (!isIgnoredPathPart(entry.name)) walk(root, fullPath, files);
+      if (!matcher.ignored(relative, true)) walk(root, fullPath, files, matcher);
       continue;
     }
     if (!entry.isFile()) continue;
@@ -161,13 +181,41 @@ function isTextPath(filePath: string) {
   return textExtensions.has(path.extname(filePath).toLowerCase());
 }
 
-function hasIgnoredPathSegment(filePath: string) {
-  return filePath.replace(/\\/g, "/").split("/").some((part) => isIgnoredPathPart(part));
-}
-
 function isIgnoredPathPart(part: string) {
   const lower = part.toLowerCase();
   return ignoredDirs.has(lower) || (lower.startsWith(".") && lower !== ".github") || /^(debug logs?|logs?|tmp|temp|cache|caches)$/i.test(part.trim());
+}
+
+function readContinuityIgnore(root: string) {
+  const filePath = path.join(root, ".continuityignore");
+  if (!fs.existsSync(filePath)) return [];
+  try {
+    return fs.readFileSync(filePath, "utf8")
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter((line) => line && !line.startsWith("#"));
+  } catch {
+    return [];
+  }
+}
+
+function matchesIgnorePattern(filePath: string, pattern: string, isDirectory: boolean) {
+  const normalizedPattern = pattern.replace(/\\/g, "/").replace(/^\/+/, "");
+  if (normalizedPattern.endsWith("/")) {
+    const folder = normalizedPattern.replace(/\/+$/, "");
+    return isDirectory
+      ? filePath === folder || filePath.endsWith(`/${folder}`) || filePath.startsWith(`${folder}/`)
+      : filePath.startsWith(`${folder}/`) || filePath.includes(`/${folder}/`);
+  }
+  if (normalizedPattern.includes("*")) {
+    const escaped = normalizedPattern.split("*").map(escapeRegex).join(".*");
+    return new RegExp(`^${escaped}$`).test(filePath) || new RegExp(`(^|/)${escaped}$`).test(filePath);
+  }
+  return filePath === normalizedPattern || filePath.endsWith(`/${normalizedPattern}`);
+}
+
+function escapeRegex(value: string) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
 function scanNotePriority(filePath: string) {

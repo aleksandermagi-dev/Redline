@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import type { FileSnapshot, FolderSnapshotFile, ProjectCandidate, ProjectCheck, ProjectDiscoveryScanResult, ProjectDiscoveryWarning, ProjectSignal } from "../../shared/types";
 import { id } from "./db";
-import { ignoredDirs, maxExcerpt, maxFiles, textExtensions, type BrowserFolderFileInput } from "./folders";
+import { createIgnoreMatcher, ignoredDirs, maxExcerpt, maxFiles, textExtensions, type BrowserFolderFileInput } from "./folders";
 
 type CheckDraft = Omit<ProjectCheck, "id" | "project_id" | "last_seen">;
 type SignalDraft = Omit<ProjectSignal, "id" | "project_id" | "timestamp">;
@@ -76,12 +76,13 @@ export function scanLocalProjectDiscovery(rootPath: string): ProjectDiscoverySca
   const stat = fs.statSync(root);
   if (!stat.isDirectory()) throw new Error("Scan path must point to a directory.");
   const candidates: ProjectCandidate[] = [];
-  let ignored_folder_count = countIgnoredFolders(root, 2);
+  const ignoreMatcher = createIgnoreMatcher(root);
+  let ignored_folder_count = countIgnoredFolders(root, 2, ignoreMatcher);
   let unreadable_file_count = 0;
   const roots = hasDirectEvidence(root)
     ? [root]
     : safeDirents(root)
-      .filter((entry) => entry.isDirectory() && !isIgnoredDirectory(entry.name) && !isLowValueCandidateName(entry.name))
+      .filter((entry) => entry.isDirectory() && !ignoreMatcher.ignored(entry.name, true) && !isLowValueCandidateName(entry.name))
       .map((entry) => path.join(root, entry.name));
   for (const candidateRoot of roots) {
     const scan = collectLocalFiles(candidateRoot);
@@ -188,6 +189,7 @@ function hasDirectEvidence(root: string) {
 function collectLocalFiles(root: string): { files: FolderSnapshotFile[]; unreadableCount: number } {
   const files: FolderSnapshotFile[] = [];
   let unreadableCount = 0;
+  const ignoreMatcher = createIgnoreMatcher(root);
   function walk(dir: string, depth: number) {
     if (files.length >= maxFiles || depth > 3) return;
     for (const entry of safeDirents(dir)) {
@@ -195,7 +197,7 @@ function collectLocalFiles(root: string): { files: FolderSnapshotFile[]; unreada
       const fullPath = path.join(dir, entry.name);
       const relative = normalizePath(path.relative(root, fullPath));
       if (entry.isDirectory()) {
-        if (!isIgnoredDirectory(entry.name) && !isLowValueCandidateName(entry.name)) walk(fullPath, depth + 1);
+        if (!ignoreMatcher.ignored(relative, true) && !isLowValueCandidateName(entry.name)) walk(fullPath, depth + 1);
         continue;
       }
       if (!entry.isFile()) continue;
@@ -339,7 +341,7 @@ function isRootEvidence(source: string) {
 }
 
 function isFixtureOrGeneratedPath(source: string) {
-  return /(^|\/)(fixtures?|demo|demos|logs?|backup|backups|exports?|\.pytest_cache|coverage|dist|build)(\/|$)/i.test(normalizePath(source));
+  return /(^|\/)(fixtures?|demo|demos|logs?|backup|backups|exports?|outputs?|\.pytest_cache|coverage|dist|build)(\/|$)/i.test(normalizePath(source));
 }
 
 function typeFromCommand(command: string): CheckDraft["check_type"] {
@@ -466,13 +468,14 @@ function scanWarnings(candidates: ProjectCandidate[], ignoredFolderCount: number
   return warnings;
 }
 
-function countIgnoredFolders(root: string, maxDepth: number) {
+function countIgnoredFolders(root: string, maxDepth: number, matcher = createIgnoreMatcher(root)) {
   let count = 0;
   function walk(dir: string, depth: number) {
     if (depth > maxDepth) return;
     for (const entry of safeDirents(dir)) {
       if (!entry.isDirectory()) continue;
-      if (isIgnoredDirectory(entry.name) || isLowValueCandidateName(entry.name)) {
+      const relative = normalizePath(path.relative(root, path.join(dir, entry.name)));
+      if (matcher.ignored(relative, true) || isLowValueCandidateName(entry.name)) {
         count += 1;
         continue;
       }

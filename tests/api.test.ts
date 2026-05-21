@@ -4,7 +4,7 @@ import path from "node:path";
 import request from "supertest";
 import { afterEach, describe, expect, it } from "vitest";
 import { createApp } from "../server/src/app";
-import { createDb } from "../server/src/db";
+import { createDb, createMemoryRepairPreview, createProject } from "../server/src/db";
 
 const tempRoots: string[] = [];
 const dbs: ReturnType<typeof createDb>[] = [];
@@ -472,6 +472,29 @@ describe("project continuity api", () => {
 
     const applied = await request(app).post(`/api/projects/${projectId}/memory/repair-apply`).send({}).expect(200);
     expect(applied.body.applied_actions).toBeDefined();
+  });
+
+  it("previews repair for cache-derived summaries, branches, and generated checks", () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "pca-repair-cache-"));
+    tempRoots.push(root);
+    const db = createDb(path.join(root, "test.sqlite"));
+    dbs.push(db);
+    const project = createProject(db, { name: "Astra", description: "# pytest cache directory #", category: "software" });
+    const timestamp = new Date().toISOString();
+    db.prepare("INSERT INTO branch_records (id, project_id, branch_name, description, status, reason_created, current_summary, linked_decisions, timestamp) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
+      .run("branch-cache", project.id, "which provides the --lf and --ff options", "which provides the cache fixture.", "unresolved", "cache text", "which provides the cache fixture.", "[]", timestamp);
+    db.prepare("INSERT INTO project_checks (id, project_id, command, check_type, source, confidence, last_seen) VALUES (?, ?, ?, ?, ?, ?, ?)")
+      .run("check-cache", project.id, "system_sweep or validation command referenced in docs", "validation", ".pytest_cache/README.md", 0.72, timestamp);
+    db.prepare("INSERT INTO source_memory_records (id, project_id, source_kind, title, summary, source_paths, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
+      .run("source-cache", project.id, "markdown", "pytest cache directory #", "Summary of .pytest_cache/README.md. This directory contains data from pytest cache.", "[\".pytest_cache/README.md\"]", "pending", timestamp, timestamp);
+    db.prepare("INSERT INTO source_memory_records (id, project_id, source_kind, title, summary, source_paths, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
+      .run("source-root", project.id, "markdown", "Astra v1", "Astra is a Python project with CLI workflows and pytest validation.", "[\"README.md\"]", "pending", timestamp, timestamp);
+
+    const preview = createMemoryRepairPreview(db, project.id)!;
+    expect(preview.actions.some((action) => action.id === "archive-branch:branch-cache")).toBe(true);
+    expect(preview.actions.some((action) => action.id === "archive-check:check-cache")).toBe(true);
+    expect(preview.actions.some((action) => action.id === "archive-source:source-cache")).toBe(true);
+    expect(preview.actions.some((action) => action.action_type === "rebuild-summary" && action.preview_value?.includes("Astra is a Python project"))).toBe(true);
   });
 
   it("exposes the Azari Continuity Trial benchmark profile", async () => {

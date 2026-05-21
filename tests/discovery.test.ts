@@ -106,6 +106,25 @@ describe("project discovery", () => {
     expect(result.warnings.some((warning) => warning.code === "no-candidates")).toBe(true);
   });
 
+  it("applies built-in generated ignores and .continuityignore during discovery", () => {
+    const root = tempProject();
+    fs.writeFileSync(path.join(root, "pyproject.toml"), "[project]\nname = \"astra\"\n");
+    fs.writeFileSync(path.join(root, "README.md"), "Astra coding project.");
+    fs.writeFileSync(path.join(root, ".continuityignore"), "outputs/\n*.pyc\n");
+    fs.mkdirSync(path.join(root, "outputs"));
+    fs.writeFileSync(path.join(root, "outputs", "result.md"), "generated output should not dominate");
+    fs.mkdirSync(path.join(root, "__pycache__"));
+    fs.writeFileSync(path.join(root, "__pycache__", "mod.pyc"), "binary");
+
+    const result = scanLocalProjectDiscovery(root);
+    const candidate = result.candidates[0];
+
+    expect(result.ignored_folder_count).toBeGreaterThanOrEqual(2);
+    expect(candidate.files.some((file) => file.path.includes("outputs"))).toBe(false);
+    expect(candidate.files.some((file) => file.path.includes("__pycache__"))).toBe(false);
+    expect(candidate.detected_checks.some((check) => check.command === "pytest")).toBe(true);
+  });
+
   it("returns scan warnings and reason labels for browser-selected folders", () => {
     const result = scanBrowserProjectDiscovery("Selected", [
       { path: "App/README.md", size: 200, text: "Goal: browser scan.\nRun npm test and system_sweep." },

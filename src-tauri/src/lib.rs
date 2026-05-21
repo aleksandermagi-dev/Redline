@@ -431,6 +431,12 @@ fn is_readme_product_noise(text: &str) -> bool {
         .is_match(text)
 }
 
+fn is_pytest_cache_noise(text: &str) -> bool {
+    Regex::new(r"(?i)pytest cache directory|--lf|--ff|cache fixture|do not commit this to version control")
+        .unwrap()
+        .is_match(text)
+}
+
 #[tauri::command]
 fn create_project(state: tauri::State<'_, AppState>, input: Value) -> Result<Value, String> {
     let db = state.db.lock().map_err(app_error)?;
@@ -600,6 +606,7 @@ fn normalize_json_array(value: Option<Value>) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
 
     #[test]
     fn normalizes_stringified_health_blockers() {
@@ -619,6 +626,54 @@ mod tests {
             "health_blockers": "[\"validation is not marked passing\"]"
         }));
         assert_eq!(report["health_blockers"], json!(["validation is not marked passing"]));
+    }
+
+    #[test]
+    fn desktop_scan_ignores_generated_folders_and_prefers_root_readme() {
+        let root = temp_scan_dir("tauri-scan-root");
+        fs::create_dir_all(root.join(".pytest_cache")).unwrap();
+        fs::create_dir_all(root.join("outputs")).unwrap();
+        fs::create_dir_all(root.join("__pycache__")).unwrap();
+        fs::create_dir_all(root.join("docs")).unwrap();
+        fs::write(root.join("README.md"), "# Real Root\nRun pytest.\n").unwrap();
+        fs::write(root.join("pyproject.toml"), "[project]\nname = \"real-root\"\n").unwrap();
+        fs::write(root.join(".continuityignore"), "ignored_docs/\n*.pyc\n").unwrap();
+        fs::write(root.join(".pytest_cache").join("README.md"), "# pytest cache directory #\nwhich provides the --lf option.\n").unwrap();
+        fs::write(root.join("outputs").join("draft.json"), "{\"caption\":\"noise\"}").unwrap();
+        fs::write(root.join("__pycache__").join("mod.pyc"), "noise").unwrap();
+        fs::create_dir_all(root.join("ignored_docs")).unwrap();
+        fs::write(root.join("ignored_docs").join("README.md"), "# Ignored\n").unwrap();
+
+        let result = scan_path(&root).unwrap();
+        let candidate = result["candidates"].as_array().unwrap().first().unwrap();
+        let files = candidate["files"].as_array().unwrap();
+        assert!(result["ignored_folder_count"].as_i64().unwrap() >= 3);
+        assert_eq!(candidate["readme_preview"].as_str().unwrap(), "# Real Root\nRun pytest.\n");
+        assert!(candidate["detected_checks"].as_array().unwrap().iter().any(|check| check["command"] == "pytest"));
+        assert!(!files.iter().any(|file| file["path"].as_str().unwrap().contains(".pytest_cache")));
+        assert!(!files.iter().any(|file| file["path"].as_str().unwrap().contains("outputs")));
+        assert!(!files.iter().any(|file| file["path"].as_str().unwrap().contains("ignored_docs")));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn source_memory_drafts_exclude_generated_cache_and_outputs() {
+        let drafts = source_memory_drafts(&json!([
+            {"path":"README.md","excerpt":"# Real Root\nActual project summary."},
+            {"path":".pytest_cache/README.md","excerpt":"# pytest cache directory #"},
+            {"path":"outputs/draft.json","excerpt":"{\"caption\":\"noise\",\"hook\":\"x\"}"},
+            {"path":"outputs/draft2.json","excerpt":"{\"caption\":\"noise\",\"hook\":\"y\"}"}
+        ]));
+        assert!(drafts.iter().any(|item| item["source_paths"] == json!(["README.md"])));
+        assert!(!drafts.iter().any(|item| item["source_paths"].as_array().unwrap().iter().any(|path| path.as_str().unwrap().contains(".pytest_cache"))));
+        assert!(!drafts.iter().any(|item| item["title"].as_str().unwrap().contains("Similar JSON group")));
+    }
+
+    fn temp_scan_dir(prefix: &str) -> PathBuf {
+        let unique = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let root = std::env::temp_dir().join(format!("{prefix}-{unique}"));
+        fs::create_dir_all(&root).unwrap();
+        root
     }
 }
 
@@ -945,13 +1000,14 @@ fn scan_path(root: &Path) -> Result<Value, String> {
     if !root.exists() {
         return Err("Selected folder does not exist.".to_string());
     }
-    let ignored = ["node_modules", ".git", "dist", "build", ".cache", "coverage", ".venv", "target"];
+    let ignore_patterns = read_continuity_ignore(root);
     let mut files = Vec::new();
     let mut ignored_count = 0;
     let mut unreadable_count = 0;
     for entry in WalkDir::new(root).max_depth(5).into_iter().filter_entry(|entry| {
-        let name = entry.file_name().to_string_lossy();
-        let skip = ignored.iter().any(|item| item == &name.as_ref());
+        if entry.path() == root { return true; }
+        let rel = entry.path().strip_prefix(root).unwrap_or(entry.path()).to_string_lossy().replace('\\', "/");
+        let skip = is_ignored_path(&rel, entry.file_type().is_dir(), &ignore_patterns);
         if skip { ignored_count += 1; }
         !skip
     }).take(500) {
@@ -995,14 +1051,19 @@ fn candidate_from_files(root: &Path, files: Vec<Value>) -> Result<Value, String>
     let mut checks = Vec::new();
     let mut signals = Vec::new();
     let mut readme = String::new();
+    let mut readme_priority = i32::MAX;
     for file in &files {
         let path = file["path"].as_str().unwrap_or("");
         let lower = path.to_lowercase();
         let excerpt = file["excerpt"].as_str().unwrap_or("");
-        if lower.contains("readme") {
+        if lower.contains("readme") && !is_fixture_or_generated_path(path) {
             evidence.push(path.to_string());
             reasons.push("README found");
-            readme = excerpt.chars().take(700).collect();
+            let priority = project_file_priority(path);
+            if readme.is_empty() || priority < readme_priority {
+                readme = excerpt.chars().take(700).collect();
+                readme_priority = priority;
+            }
         }
         if lower.ends_with("package.json") {
             evidence.push(path.to_string());
@@ -1030,7 +1091,7 @@ fn candidate_from_files(root: &Path, files: Vec<Value>) -> Result<Value, String>
             signals.push(json!({"signal_type":"docs-warning","label":"Docs may need review","description":"Documentation contains outdated/TODO language. Review separately from active project drift.","severity":2,"source":path}));
         }
         let text = excerpt.to_lowercase();
-        if !lower.ends_with(".json") && (text.contains("system_sweep") || text.contains("validation") || text.contains("health check")) {
+        if !is_fixture_or_generated_path(path) && !lower.ends_with(".json") && !lower.ends_with(".gitignore") && (text.contains("system_sweep") || text.contains("validation") || text.contains("health check")) {
             reasons.push("validation command");
             checks.push(json!({"command":"system_sweep or validation command referenced in docs","check_type":"validation","source":path,"confidence":0.72}));
         }
@@ -1067,6 +1128,43 @@ fn detect_package_checks(text: &str, source: &str) -> Vec<Value> {
     checks
 }
 
+fn read_continuity_ignore(root: &Path) -> Vec<String> {
+    let path = root.join(".continuityignore");
+    let text = fs::read_to_string(path).unwrap_or_default();
+    text.lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .map(str::to_string)
+        .collect()
+}
+
+fn is_ignored_path(path: &str, is_dir: bool, patterns: &[String]) -> bool {
+    let normalized = path.replace('\\', "/").trim_start_matches("./").to_lowercase();
+    if normalized.is_empty() { return false; }
+    let built_in = ["node_modules", ".git", "dist", "build", "outputs", "__pycache__", ".pytest_cache", ".cache", "coverage", ".venv", "venv", ".next", "target", "data"];
+    if normalized.split('/').any(|part| built_in.iter().any(|item| item == &part)) {
+        return true;
+    }
+    patterns.iter().any(|pattern| matches_ignore_pattern(&normalized, pattern, is_dir))
+}
+
+fn matches_ignore_pattern(path: &str, pattern: &str, is_dir: bool) -> bool {
+    let normalized = pattern.replace('\\', "/").trim_start_matches('/').to_lowercase();
+    if normalized.ends_with('/') {
+        let folder = normalized.trim_end_matches('/');
+        return if is_dir {
+            path == folder || path.ends_with(&format!("/{folder}")) || path.starts_with(&format!("{folder}/"))
+        } else {
+            path.starts_with(&format!("{folder}/")) || path.contains(&format!("/{folder}/"))
+        };
+    }
+    if normalized.contains('*') {
+        let regex = format!("(^|/){}$", regex::escape(&normalized).replace("\\*", ".*"));
+        return Regex::new(&regex).map(|re| re.is_match(path)).unwrap_or(false);
+    }
+    path == normalized || path.ends_with(&format!("/{normalized}"))
+}
+
 fn is_docs_evidence_path(file_path: &str) -> bool {
     let lower = file_path.replace('\\', "/").to_lowercase();
     Regex::new(r"(^|/)(readme\.md|readme\.txt)$").unwrap().is_match(&lower)
@@ -1081,6 +1179,9 @@ fn is_product_copy_drift_language(text: &str) -> bool {
 
 fn project_file_priority(file_path: &str) -> i32 {
     let lower = file_path.replace('\\', "/").to_lowercase();
+    if is_fixture_or_generated_path(&lower) {
+        return 20;
+    }
     if Regex::new(r"^(readme\.md|readme\.txt|package\.json|pyproject\.toml|cargo\.toml|requirements\.txt|tsconfig\.json|vite\.config\.ts|vitest\.config\.ts)$").unwrap().is_match(&lower) {
         return 0;
     }
@@ -1133,7 +1234,10 @@ fn source_memory_drafts(files: &Value) -> Vec<Value> {
     let empty = Vec::new();
     let array = files.as_array().unwrap_or(&empty);
     let mut drafts = Vec::new();
-    for file in array.iter().filter(|file| file["path"].as_str().unwrap_or("").to_lowercase().ends_with(".md")).take(12) {
+    for file in array.iter().filter(|file| {
+        let path = file["path"].as_str().unwrap_or("");
+        path.to_lowercase().ends_with(".md") && !is_fixture_or_generated_path(path)
+    }).take(12) {
         let path = file["path"].as_str().unwrap_or("");
         let excerpt = file["excerpt"].as_str().unwrap_or("");
         if excerpt.trim().is_empty() { continue; }
@@ -1145,6 +1249,7 @@ fn source_memory_drafts(files: &Value) -> Vec<Value> {
     }
     let json_files = array.iter()
         .filter(|file| file["path"].as_str().unwrap_or("").to_lowercase().ends_with(".json"))
+        .filter(|file| !is_fixture_or_generated_path(file["path"].as_str().unwrap_or("")))
         .filter_map(|file| {
             let path = file["path"].as_str().unwrap_or("").to_string();
             let keys = json_keys(file["excerpt"].as_str().unwrap_or(""));
@@ -1417,9 +1522,26 @@ fn is_code_grounded_summary(text: &str) -> bool {
 }
 
 fn is_fixture_or_generated_path(source: &str) -> bool {
-    Regex::new(r"(?i)(^|/)(fixtures?|demo|demos|logs?|backup|backups|exports?|\.pytest_cache|coverage|dist|build)(/|$)")
+    Regex::new(r"(?i)(^|/)(fixtures?|demo|demos|logs?|backup|backups|exports?|outputs?|\.pytest_cache|__pycache__|coverage|dist|build|data)(/|$)")
         .unwrap()
         .is_match(&source.replace('\\', "/"))
+}
+
+fn best_root_source_summary_value(sources: &[Value]) -> Option<String> {
+    let readme_re = Regex::new(r"(?i)(^|/)readme\.md$").unwrap();
+    sources.iter()
+        .filter(|source| source["source_kind"].as_str().unwrap_or("") == "markdown" && source["archived_at"].is_null())
+        .filter_map(|source| {
+            let paths = source["source_paths"].as_array()?.iter().filter_map(Value::as_str).collect::<Vec<_>>();
+            if !paths.iter().any(|path| readme_re.is_match(path) && !is_fixture_or_generated_path(path)) {
+                return None;
+            }
+            let depth = paths.iter().map(|path| path.split('/').count()).min().unwrap_or(99);
+            Some((depth, source["summary"].as_str().unwrap_or("").to_string()))
+        })
+        .filter(|(_, summary)| !summary.is_empty())
+        .min_by_key(|(depth, _)| *depth)
+        .map(|(_, summary)| summary)
 }
 
 fn count_where(db: &Connection, table: &str, project_id: &str, condition: &str) -> Result<i64, String> {
@@ -1471,16 +1593,28 @@ fn export_project(state: tauri::State<'_, AppState>, project_id: String, format:
 }
 
 #[tauri::command]
-fn get_context_packet(state: tauri::State<'_, AppState>, project_id: String, budget: String) -> Result<Value, String> {
+fn get_context_packet(state: tauri::State<'_, AppState>, project_id: String, budget: String, mode: Option<String>) -> Result<Value, String> {
     let db = state.db.lock().map_err(app_error)?;
     let overview = overview_value(&db, &project_id).map_err(app_error)?;
     let limit = match budget.as_str() { "large" => 12, "medium" => 7, _ => 4 };
     let health = overview["latestHealthReport"].clone();
     let validation = overview["validationSummary"].clone();
-    Ok(json!({
+    let mode_value = mode.unwrap_or_else(|| "default".to_string());
+    let checks = overview["checks"].as_array().unwrap_or(&Vec::new()).iter().take(limit).cloned().collect::<Vec<_>>();
+    let files = overview["folderSnapshots"].as_array().unwrap_or(&Vec::new()).iter()
+        .flat_map(|snapshot| snapshot["files"].as_array().cloned().unwrap_or_default())
+        .filter_map(|file| file["path"].as_str().map(|item| item.to_string()))
+        .take(12)
+        .collect::<Vec<_>>();
+    let validation_command = validation["primary_command"].as_str()
+        .map(|item| item.to_string())
+        .or_else(|| overview["checks"].as_array().unwrap_or(&Vec::new()).iter().find_map(|check| check["command"].as_str().map(|item| item.to_string())))
+        .unwrap_or_else(|| "No validation command detected.".to_string());
+    let mut packet = json!({
         "project_id": project_id,
         "project_name": overview["project"]["name"],
         "budget": budget,
+        "mode": mode_value,
         "generated_at": now(),
         "summary": overview["project"]["current_state_summary"],
         "current_state": overview["project"]["current_state_summary"],
@@ -1488,7 +1622,7 @@ fn get_context_packet(state: tauri::State<'_, AppState>, project_id: String, bud
         "active_decisions": overview["decisions"].as_array().unwrap_or(&Vec::new()).iter().take(limit).cloned().collect::<Vec<_>>(),
         "unresolved_branches": overview["branches"].as_array().unwrap_or(&Vec::new()).iter().take(limit).cloned().collect::<Vec<_>>(),
         "active_tasks": overview["tasks"].as_array().unwrap_or(&Vec::new()).iter().take(limit).cloned().collect::<Vec<_>>(),
-        "detected_checks": overview["checks"].as_array().unwrap_or(&Vec::new()).iter().take(limit).cloned().collect::<Vec<_>>(),
+        "detected_checks": checks,
         "drift_and_stability_risks": overview["driftWarnings"].as_array().unwrap_or(&Vec::new()).iter().take(limit).cloned().collect::<Vec<_>>(),
         "health_interpretation": health["health_interpretation"].as_str().unwrap_or("No health report has been generated yet. Generate one after adding project context."),
         "drift_interpretation": if health.is_null() { json!("No drift score yet. Generate a health report after adding project context.") } else { json!(format!("{} active drift spot(s). Drift risk score {}/100: {}", health["active_drift_count"].as_i64().unwrap_or(overview["driftWarnings"].as_array().map(|items| items.len()).unwrap_or(0) as i64), health["drift_score"].as_i64().unwrap_or(0), health["drift_interpretation"].as_str().unwrap_or("No drift interpretation."))) },
@@ -1496,7 +1630,20 @@ fn get_context_packet(state: tauri::State<'_, AppState>, project_id: String, bud
         "recommended_next_review": "Review latest drift warnings, then run detected checks before major work.",
         "provenance": {"event_count": overview["events"].as_array().map(|a| a.len()).unwrap_or(0), "decision_count": overview["decisions"].as_array().map(|a| a.len()).unwrap_or(0), "folder_snapshot_count": overview["folderSnapshots"].as_array().map(|a| a.len()).unwrap_or(0), "source_memory_count": overview["sourceMemory"].as_array().map(|a| a.len()).unwrap_or(0), "archived_memory_count": overview["archived_memory_count"]},
         "approximate_tokens": limit * 180
-    }))
+    });
+    if packet["mode"].as_str().unwrap_or("") == "coding-agent" {
+        let next_files = files.iter().take(6).cloned().map(Value::String).collect::<Vec<_>>();
+        packet["coding_agent_focus"] = json!({
+            "project_purpose": overview["project"]["current_state_summary"].as_str().unwrap_or(overview["project"]["description"].as_str().unwrap_or("")),
+            "current_architecture": overview["signals"].as_array().unwrap_or(&Vec::new()).iter().take(6).map(|signal| signal["description"].as_str().unwrap_or("")).collect::<Vec<_>>().join(" "),
+            "relevant_files": files,
+            "validation_command": validation_command,
+            "constraints_and_safety": ["Agent updates must remain draft-only until reviewed.", "Do not mutate source files unless explicitly asked."],
+            "next_files_to_inspect": next_files,
+            "do_not_touch_or_assume": ["Do not treat generated folders as source truth.", "Do not accept pending memory automatically."]
+        });
+    }
+    Ok(packet)
 }
 
 #[tauri::command]
@@ -1635,13 +1782,13 @@ fn memory_repair_preview_value(db: &Connection, project_id: &str) -> rusqlite::R
     }
     for branch in overview["branches"].as_array().unwrap_or(&Vec::new()) {
         let text = format!("{} {} {}", branch["branch_name"].as_str().unwrap_or(""), branch["description"].as_str().unwrap_or(""), branch["current_summary"].as_str().unwrap_or(""));
-        if is_readme_product_noise(&text) {
-            actions.push(json!({"id": format!("archive-branch:{}", branch["id"].as_str().unwrap_or("")), "action_type":"archive-branch", "title":"Archive README-derived fake branch", "description":"This branch looks like product framing from a README, not a real unresolved path.", "record_type":"branch", "record_id":branch["id"], "severity":"warning"}));
+        if is_readme_product_noise(&text) || is_pytest_cache_noise(&text) {
+            actions.push(json!({"id": format!("archive-branch:{}", branch["id"].as_str().unwrap_or("")), "action_type":"archive-branch", "title":"Archive README/cache-derived fake branch", "description":"This branch looks like product framing or generated cache text, not a real unresolved path.", "record_type":"branch", "record_id":branch["id"], "severity":"warning"}));
         }
     }
     for task in overview["tasks"].as_array().unwrap_or(&Vec::new()) {
         let text = format!("{} {}", task["task"].as_str().unwrap_or(""), task["rationale"].as_str().unwrap_or(""));
-        if is_readme_product_noise(&text) {
+        if is_readme_product_noise(&text) || is_pytest_cache_noise(&text) {
             actions.push(json!({"id": format!("archive-task:{}", task["id"].as_str().unwrap_or("")), "action_type":"archive-task", "title":"Archive README-derived fake task", "description":"This task looks like descriptive product copy rather than an execution item.", "record_type":"task", "record_id":task["id"], "severity":"warning"}));
         }
     }
@@ -1650,6 +1797,21 @@ fn memory_repair_preview_value(db: &Connection, project_id: &str) -> rusqlite::R
         let text = format!("{} {} {}", warning["drift_type"].as_str().unwrap_or(""), warning["description"].as_str().unwrap_or(""), evidence);
         if warning["drift_type"].as_str().unwrap_or("") == "direction-change" && is_readme_product_noise(&text) {
             actions.push(json!({"id": format!("archive-drift:{}", warning["id"].as_str().unwrap_or("")), "action_type":"archive-drift", "title":"Archive first-import README drift warning", "description":"This direction-change warning appears to come from first-import product copy rather than a real pivot.", "record_type":"drift", "record_id":warning["id"], "severity":"warning"}));
+        }
+    }
+    let sources = query_json_table_all(db, "source_memory_records", project_id)?;
+    for source in sources.iter().filter(|source| source["archived_at"].is_null()) {
+        let paths = source["source_paths"].as_array().cloned().unwrap_or_default();
+        let generated = !paths.is_empty() && paths.iter().all(|path| is_fixture_or_generated_path(path.as_str().unwrap_or("")));
+        let text = format!("{} {}", source["title"].as_str().unwrap_or(""), source["summary"].as_str().unwrap_or(""));
+        if generated || is_pytest_cache_noise(&text) {
+            actions.push(json!({"id": format!("archive-source:{}", source["id"].as_str().unwrap_or("")), "action_type":"archive-source", "title":"Archive generated/cache source summary", "description":"Generated cache/output evidence should not drive project memory.", "record_type":"source", "record_id":source["id"], "severity":"warning"}));
+        }
+    }
+    let project_text = format!("{} {}", overview["project"]["description"].as_str().unwrap_or(""), overview["project"]["current_state_summary"].as_str().unwrap_or(""));
+    if is_pytest_cache_noise(&project_text) || is_readme_product_noise(&project_text) || !is_code_grounded_summary(&project_text) {
+        if let Some(root_summary) = best_root_source_summary_value(&sources) {
+            actions.push(json!({"id":"rebuild-summary:root-source", "action_type":"rebuild-summary", "title":"Rebuild stale cache-derived project summary", "description":"The current project summary appears to come from generated/cache or low-value evidence. Rebuild it from the best root README/source summary.", "severity":"strong", "preview_value": root_summary}));
         }
     }
     if overview["checks"].as_array().map(|items| !items.is_empty()).unwrap_or(false) && overview["validationSummary"].is_null() {

@@ -127,7 +127,7 @@ async function tauriApi<T>(path: string, options?: HttpOptions): Promise<T> {
 
   const packetMatch = cleanPath.match(/^\/api\/projects\/([^/]+)\/context-packet$/);
   if (packetMatch && method === "GET") {
-    return invoke<T>("get_context_packet", { projectId: packetMatch[1], budget: queryValue(path, "budget") ?? "small" });
+    return invoke<T>("get_context_packet", { projectId: packetMatch[1], budget: queryValue(path, "budget") ?? "small", mode: queryValue(path, "mode") ?? "default" });
   }
 
   const memoryMatch = cleanPath.match(/^\/api\/projects\/([^/]+)\/memory$/);

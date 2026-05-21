@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import {
-  getContextPacket,
+  getContextPacketWithMode,
   getDetectedChecks,
   getHealthReport,
   getProjectMemory,
@@ -24,7 +24,8 @@ export const tools = [
       type: "object",
       properties: {
         project: { type: "string", description: "Project id, exact name, or unique partial name." },
-        budget: { type: "string", enum: ["small", "medium", "large"], default: "medium" }
+        budget: { type: "string", enum: ["small", "medium", "large"], default: "medium" },
+        mode: { type: "string", enum: ["default", "coding-agent"], default: "default" }
       },
       required: ["project"],
       additionalProperties: false
@@ -101,7 +102,7 @@ export const tools = [
 
 export async function callTool(name, args = {}) {
   if (name === "list_projects") return listProjects();
-  if (name === "get_context_packet") return getContextPacket(args.project, args.budget ?? "medium");
+  if (name === "get_context_packet") return getContextPacketWithMode(args.project, args.budget ?? "medium", args.mode ?? "default");
   if (name === "get_recent_changes") return getRecentChanges(args.project);
   if (name === "get_relevant_decisions") return getRelevantDecisions(args.project, args.topic ?? "");
   if (name === "get_detected_checks") return getDetectedChecks(args.project);

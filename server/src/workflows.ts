@@ -254,8 +254,10 @@ function runSystemsAuditor(overview: ProjectOverview, input: WorkflowRunInput): 
   const preset: WorkflowAuditPreset = input.preset === "azari-authority" ? "azari-authority" : "universal";
   const validationReport = (input.validationReport ?? "").trim();
   const suppliedContext = [input.patch, input.changeNotes, input.context].filter(Boolean).join("\n").trim();
-  const snapshotContext = overview.folderSnapshots.flatMap((snapshot) => snapshot.files).map((file) => `${file.path}\n${file.excerpt ?? ""}`).join("\n");
-  const grounding = [validationReport, suppliedContext, overview.latestHealthReport?.summary ?? "", snapshotContext].join("\n").trim();
+  const files = overview.folderSnapshots.flatMap((snapshot) => snapshot.files);
+  const snapshotContext = files.map((file) => `${file.path}\n${file.excerpt ?? ""}`).join("\n");
+  const healthSummary = overview.latestHealthReport?.summary ?? "";
+  const grounding = [validationReport, suppliedContext, healthSummary, snapshotContext].join("\n").trim();
 
   if (!grounding && !overview.checks.length && !overview.signals.length) {
     throw new Error("Systems Auditor requires a validation report, supplied context, project checks, health report, or tracked folder snapshot.");
@@ -264,8 +266,9 @@ function runSystemsAuditor(overview: ProjectOverview, input: WorkflowRunInput): 
   const findings: WorkflowFinding[] = [];
   const suggestedVerification = bestVerificationCommand(overview, grounding);
   const coveredBy = coverageSources(overview, grounding);
-  const validationEvidence = validationReport ? evidenceLines(validationReport, /fail|error|blocked|unstable|drift|missing|warning|risk|regression|authority|consent|routing|dataset|export|memory|retrieval|package|runtime|ui/i) : [];
+  const validationEvidence = validationReport ? evidenceFromText("validation-report", validationReport, /fail|error|blocked|unstable|drift|missing|warning|risk|regression|authority|consent|routing|dataset|export|memory|retrieval|package|runtime|ui/i) : [];
   const validationFirstEvidence = validationEvidence.length ? validationEvidence : ["No validation report was supplied; audit used project checks, health, snapshots, and provided context."];
+  const validationLooksPassing = /(^|\b)(pass|passed|passing|green|ok|succeeded|success)/i.test(validationReport) && !/(fail|error|blocked|regression|crash|unstable)/i.test(validationReport);
 
   if (/fail|error|blocked|regression|crash|unstable/i.test(validationReport)) {
     findings.push(auditFinding({
@@ -275,6 +278,8 @@ function runSystemsAuditor(overview: ProjectOverview, input: WorkflowRunInput): 
       description: "The validation report contains failing, blocked, unstable, crash, or regression language that should be treated as current stability evidence.",
       evidence: validationFirstEvidence,
       recommendation: "Fix the failing path first, then rerun the exact validation report before broader hardening.",
+      authority_boundary: authorityBoundaryForLane(lane),
+      smallest_safe_fix: "Patch only the failing behavior named in the validation report; defer unrelated hardening.",
       evidence_grade: "confirmed",
       stability_impact: "blocks-current-stability",
       suggested_verification: suggestedVerification,
@@ -291,6 +296,8 @@ function runSystemsAuditor(overview: ProjectOverview, input: WorkflowRunInput): 
       description: "The audit could not inspect a current validation report before code/context evidence.",
       evidence: validationFirstEvidence,
       recommendation: "Run the most relevant detected checks and paste the report into the next Systems Auditor pass.",
+      authority_boundary: "validation-report authority",
+      smallest_safe_fix: "Run the smallest detected test/build/validation command that covers this change.",
       evidence_grade: "suspected",
       stability_impact: "future-hardening",
       suggested_verification: suggestedVerification,
@@ -299,20 +306,30 @@ function runSystemsAuditor(overview: ProjectOverview, input: WorkflowRunInput): 
     }));
   }
 
-  const continuityEvidence = evidenceLines(grounding, /(TODO|FIXME|blocked|unresolved|contradiction|drift)/i)
+  const continuityEvidence = [
+    ...evidenceFromText("validation-report", validationReport, /(TODO|FIXME|blocked|unresolved|contradiction|drift)/i),
+    ...evidenceFromText("context", suppliedContext, /(TODO|FIXME|blocked|unresolved|contradiction|drift)/i),
+    ...evidenceFromText("health-report", healthSummary, /(TODO|FIXME|blocked|unresolved|contradiction|drift)/i),
+    ...evidenceFromFiles(files, /(TODO|FIXME|blocked|unresolved|contradiction|drift)/i)
+  ]
     .filter((line) => !isUiOnlyContinuityLabel(line));
-  const hasBlockerEvidence = continuityEvidence.some((line) => /TODO|FIXME|blocked task|status:\s*blocked|blocker|validation.*(fail|error)|fail|error|regression|crash|contradiction|drift warning|explicit drift/i.test(line));
+  const hasHardBlockerEvidence = continuityEvidence.some((line) => /blocked task|status:\s*blocked|blocker|validation.*(fail|error)|fail|error|regression|crash|contradiction|drift warning|explicit drift/i.test(line));
+  const hasUnvalidatedTodoEvidence = !validationLooksPassing && continuityEvidence.some((line) => /TODO|FIXME/i.test(line));
+  const hasBlockerEvidence = hasHardBlockerEvidence || hasUnvalidatedTodoEvidence;
   const hasContinuityEvidence = continuityEvidence.length > 0;
 
   if (hasContinuityEvidence) {
+    const coveredFutureRisk = validationLooksPassing && coveredBy.length > 0 && !hasBlockerEvidence;
     findings.push(auditFinding({
       title: "Open continuity or drift signal needs review",
       category: "drift",
-      severity: hasBlockerEvidence ? 3 : 2,
+      severity: hasBlockerEvidence ? 3 : coveredFutureRisk ? 1 : 2,
       description: "The audit found unresolved, blocked, contradiction, drift, TODO, or FIXME language in the grounded context.",
       evidence: continuityEvidence,
       recommendation: "Classify this as either a current blocker or an intentional tracked branch before implementation continues.",
-      evidence_grade: validationReport ? "confirmed" : "suspected",
+      authority_boundary: "continuity-memory authority",
+      smallest_safe_fix: "Record or dismiss the specific branch/drift item; do not broaden into unrelated project cleanup.",
+      evidence_grade: validationLooksPassing && !hasBlockerEvidence ? "future-risk" : validationReport ? "confirmed" : "suspected",
       stability_impact: hasBlockerEvidence ? "blocks-current-stability" : "future-hardening",
       suggested_verification: suggestedVerification,
       already_covered_by: coveredBy,
@@ -332,6 +349,8 @@ function runSystemsAuditor(overview: ProjectOverview, input: WorkflowRunInput): 
       description: "The do-not-over-clean rule applies: older names, aliases, and compatibility notes should not be treated as rot without concrete evidence.",
       evidence: evidenceLines(grounding, /(legacy|alias|old authority|compat)/i),
       recommendation: "Preserve intentional compatibility surfaces unless validation or authority checks show a real conflict.",
+      authority_boundary: "compatibility/legacy authority",
+      smallest_safe_fix: "Leave the alias in place unless a failing validation report ties it to current breakage.",
       evidence_grade: "future-risk",
       stability_impact: "future-hardening",
       suggested_verification: suggestedVerification,
@@ -348,6 +367,8 @@ function runSystemsAuditor(overview: ProjectOverview, input: WorkflowRunInput): 
       description: "The Systems Auditor did not find a confirmed blocker in the supplied validation/context and project signals.",
       evidence: validationFirstEvidence,
       recommendation: "Keep this as a clean audit checkpoint and rerun after the next meaningful change.",
+      authority_boundary: "validation and continuity audit boundary",
+      smallest_safe_fix: "No patch is needed; preserve this as a validation checkpoint.",
       evidence_grade: validationReport ? "confirmed" : "future-risk",
       stability_impact: "future-hardening",
       suggested_verification: suggestedVerification,
@@ -362,12 +383,17 @@ function runSystemsAuditor(overview: ProjectOverview, input: WorkflowRunInput): 
     .sort((a, b) => b.severity - a.severity)
     .map((item, index) => `${index + 1}. ${item.title} — ${item.suggested_verification ?? "rerun relevant validation"}`);
   const blockerCount = findings.filter((item) => item.stability_impact === "blocks-current-stability").length;
+  const healthyPhrase = projectHealthyPhrase(overview);
   const verdict = blockerCount
     ? `${blockerCount} current stability blocker${blockerCount === 1 ? "" : "s"} found. Fix blocker-grade findings before release/handoff.`
-    : "No confirmed current stability blocker found. Treat remaining findings as review queue or future hardening.";
+    : `${healthyPhrase} No confirmed current stability blocker found. Treat remaining findings as review queue or future hardening.`;
   const appendix = findings.map((item) => [
     `${item.title}`,
     `Lane: ${item.lane ?? lane}; evidence: ${item.evidence_grade ?? "suspected"}; impact: ${item.stability_impact ?? "future-hardening"}; memory: ${item.audit_memory_status ?? "new"}.`,
+    `Authority boundary: ${item.authority_boundary ?? authorityBoundaryForLane(item.lane ?? lane)}.`,
+    `Smallest safe fix: ${item.smallest_safe_fix ?? item.recommendation}`,
+    `Evidence: ${item.evidence.join("; ")}`,
+    `Already covered by: ${item.already_covered_by?.length ? item.already_covered_by.join(", ") : "no current coverage signal found"}.`,
     `Verification: ${item.suggested_verification ?? "Run detected checks."}`,
     `Recommendation: ${item.recommendation}`
   ].join("\n")).join("\n\n");
@@ -375,6 +401,7 @@ function runSystemsAuditor(overview: ProjectOverview, input: WorkflowRunInput): 
   return {
     ...output("Systems audit completed as evidence-graded continuity guidance pending review.", findings, "Systems Auditor recorded a validation-grounded continuity audit."),
     executive_verdict: verdict,
+    scope_boundary: "Validation partner only: report current actionable risks from supplied validation/code/context evidence; separate suspected gaps and future hardening; do not author patches or expand beyond the requested lane.",
     engineer_appendix: appendix,
     patch_priority_order: priority.length ? priority : ["1. No blocker patch required; rerun validation after the next meaningful change."]
   };
@@ -572,6 +599,8 @@ function authorityChecklistFindings(
       description: "The Azari-style authority checklist did not find explicit evidence for this boundary in the grounded audit context.",
       evidence: ["Authority checklist item was absent from validation/context evidence."],
       recommendation: "Document or verify the boundary before treating the system as authority-stable.",
+      authority_boundary: title.replace(" not explicitly evidenced", "").toLowerCase(),
+      smallest_safe_fix: "Add or point to one concrete validation/doc/code line proving this boundary before treating it as closed.",
       evidence_grade: "future-risk",
       stability_impact: "future-hardening",
       suggested_verification: suggestedVerification,
@@ -602,6 +631,23 @@ function coverageSources(overview: ProjectOverview, text: string) {
   if (overview.latestHealthReport) sources.add("latest project health report");
   if (/pass|passed|green|ok/i.test(text)) sources.add("supplied validation report");
   return Array.from(sources).slice(0, 5);
+}
+
+function authorityBoundaryForLane(lane: WorkflowAuditLane) {
+  if (lane === "safety-authority") return "tool/safety/memory authority";
+  if (lane === "memory-retrieval") return "continuity memory retrieval authority";
+  if (lane === "packaging-runtime") return "packaged runtime and sidecar authority";
+  if (lane === "ui-continuity") return "UI health and continuity presentation authority";
+  if (lane === "identity-drift") return "identity and naming continuity authority";
+  if (lane === "dataset-readiness") return "dataset/export readiness authority";
+  return "project validation and continuity authority";
+}
+
+function projectHealthyPhrase(overview: ProjectOverview) {
+  const name = overview.project.name || "Project";
+  if (/azari/i.test(name)) return "Azari is healthy overall.";
+  if (overview.latestHealthReport?.continuity_score && overview.latestHealthReport.continuity_score >= 75) return `${name} is healthy overall.`;
+  return `${name} has no confirmed system-wide failure in this audit.`;
 }
 
 function applyAuditMemory(findings: WorkflowFinding[], overview: ProjectOverview) {
@@ -638,6 +684,27 @@ function evidenceLines(text: string, pattern: RegExp) {
     .filter((line) => pattern.test(line))
     .slice(0, 5)
     .map((line) => line.trim().slice(0, 220));
+}
+
+function evidenceFromText(label: string, text: string, pattern: RegExp) {
+  return text
+    .split(/\r?\n/)
+    .map((line, index) => ({ line, index }))
+    .filter(({ line }) => pattern.test(line))
+    .slice(0, 5)
+    .map(({ line, index }) => `${label}:L${index + 1}: ${line.trim().slice(0, 220)}`);
+}
+
+function evidenceFromFiles(files: FolderSnapshotFile[], pattern: RegExp) {
+  const evidence: string[] = [];
+  for (const file of files) {
+    for (const [index, line] of (file.excerpt ?? "").split(/\r?\n/).entries()) {
+      if (!pattern.test(line)) continue;
+      evidence.push(`${file.path}:L${index + 1}: ${line.trim().slice(0, 220)}`);
+      if (evidence.length >= 5) return evidence;
+    }
+  }
+  return evidence;
 }
 
 function duplicateLookingLines(files: FolderSnapshotFile[]) {
