@@ -71,7 +71,7 @@ Then call MCP `record_project_update` with the same kind of note and show that i
 Close:
 
 ```text
-Continuity Layer is for AI builders who are tired of context loss. Early access is $19, with an optional setup session if you want help wiring it into a real project.
+Continuity Layer is for AI builders who are tired of context loss. The Windows desktop subscription is $19/month and keeps project evidence local.
 ```
 
 ## Screenshot Checklist
@@ -81,7 +81,7 @@ Continuity Layer is for AI builders who are tired of context loss. Early access 
 - Project Health
 - Detected Checks
 - Continuity packet output
-- CLI/MCP agent access
+- Continuity packet exports for agent handoff
 - Pending draft after agent update
 - Pending draft after MCP update
 - Known limitations on launch page

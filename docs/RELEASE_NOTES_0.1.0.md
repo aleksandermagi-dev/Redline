@@ -1,4 +1,4 @@
-# Continuity Layer 0.1.0 Early Access
+# Continuity Layer 0.1.0 Desktop Subscription
 
 Continuity Layer is shared project memory for humans and AI agents.
 
@@ -9,11 +9,13 @@ Included:
 - Health and drift reports
 - Validation summary and detected checks
 - Continuity packets
-- CLI and MCP agent access
+- Continuity packet exports for agent handoff
+- Lemon Squeezy subscription activation
+- Seven-day offline grace period
+- Read-only local memory after subscription expiry
 - Review-safe agent updates
 - Launch proof script for the synthetic demo fixture
-- $19 early-access package
-- Optional $99 setup session
+- $19/month desktop subscription
 
 Known limitations:
 - Not code-signed yet

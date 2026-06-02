@@ -17,6 +17,56 @@ body {
   margin: 0;
 }
 
+.licenseShell {
+  align-items: center;
+  display: flex;
+  justify-content: center;
+  min-height: 100vh;
+  padding: 1.5rem;
+}
+
+.licensePanel {
+  background: #fffefa;
+  border: 1px solid #ddd7c9;
+  border-radius: 8px;
+  max-width: 36rem;
+  padding: 1.5rem;
+  width: 100%;
+}
+
+.licensePanel label {
+  display: grid;
+  font-weight: 700;
+  gap: 0.4rem;
+}
+
+.licenseActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.55rem;
+  margin-top: 0.85rem;
+}
+
+.licenseBanner {
+  align-items: center;
+  background: #eef2e7;
+  border: 1px solid #d7dfca;
+  border-radius: 8px;
+  display: flex;
+  gap: 1rem;
+  justify-content: space-between;
+  padding: 0.8rem;
+}
+
+.licenseBanner.attention {
+  background: #fff7df;
+  border-color: #d4ae46;
+}
+
+.licenseBanner p {
+  margin: 0.25rem 0 0;
+}
+
 button,
 input,
 textarea,

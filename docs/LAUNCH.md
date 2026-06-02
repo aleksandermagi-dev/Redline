@@ -31,7 +31,7 @@ Secondary buyers:
 Price:
 
 ```text
-$19 paid early access
+$19/month desktop subscription
 ```
 
 What buyers get:
@@ -41,16 +41,15 @@ What buyers get:
 - Project folder scanning and detected checks.
 - Project health reports and drift warnings.
 - Continuity packets for humans and agents.
-- CLI and MCP access for AI tools.
+- Continuity packet exports for AI handoff.
 - Direct feedback path while the product is still shaping.
 
 Payment:
 
-- Use an external checkout link through Lemon Squeezy first, or Gumroad/Stripe if needed.
-- Do not add in-app billing or license enforcement in this pass.
-- Early-access checkout: `https://linnuteeinnovations.lemonsqueezy.com/checkout/buy/d672a3ab-665e-488d-ba78-44f59c0b0140`
-- Setup-session requests currently use the feedback form until a dedicated $99 checkout is added.
-- Feedback/contact form: `https://tally.so/r/VLbJVy`
+- Use the Lemon Squeezy `$19/month` subscription variant with generated license keys and a two-device activation limit.
+- Attach the public Windows installer and release notes to Lemon Squeezy delivery.
+- Monthly checkout URL: `https://linnuteeinnovations.lemonsqueezy.com/checkout/buy/d672a3ab-665e-488d-ba78-44f59c0b0140`
+- Feedback/contact form: customize the Tally draft at `https://tally.so/r/VLbJVy` before adding it back to the public page.
 
 Buyer promise:
 
@@ -58,23 +57,13 @@ Buyer promise:
 Scan one real project, generate a health report, and give your assistant a compact continuity packet instead of re-explaining the whole project again.
 ```
 
-## Setup Service Offer
+## Subscription Access
 
-Price:
-
-```text
-$99 setup session
-```
-
-What buyers get:
-
-- Help scanning their first serious project.
-- Continuity packet walkthrough.
-- CLI/MCP setup guidance for their AI tool.
-- Review-safe workflow explanation.
-- Notes on what would make the project easier for agents to assist.
-
-Position this as help for people who like the idea but do not want to fight setup alone.
+- Public builds require a Lemon Squeezy subscription license key.
+- Premium actions validate at launch and at most once per day.
+- Temporary outages receive a seven-day offline grace period.
+- Expired subscriptions keep existing local memory readable and exportable.
+- Project files, scans, reports, and SQLite memory stay local.
 
 ## Demo Script
 
@@ -130,7 +119,7 @@ Feedback form:
 https://tally.so/r/VLbJVy
 ```
 
-Use this for private beta feedback, bug reports, setup-session requests, and follow-up permission.
+Customize the form title and intro before linking it publicly. Use it for subscriber feedback, bug reports, and follow-up permission.
 
 Ask early users:
 
@@ -157,9 +146,9 @@ Direct founder post:
 ```text
 I built Continuity Layer because I got tired of re-explaining the same project context to AI tools.
 
-It is local-first project memory for humans and AI agents: decisions, drift, detected checks, and compact continuity packets through CLI/MCP.
+It is local-first project memory for humans and AI agents: decisions, drift, detected checks, and compact continuity packet exports.
 
-Early access is $19. Looking for AI builders who want to test it on real messy projects.
+The Windows desktop subscription is $19/month. Looking for AI builders who want to test it on real messy projects.
 ```
 
 AI-builder pain-point post:
@@ -169,7 +158,7 @@ AI coding tools are powerful, but they still forget why your project is shaped t
 
 Continuity Layer gives agents a compact, sourced project packet: what changed, why, what is unresolved, and what checks matter.
 
-If you are building with Codex/Claude/Cursor/local agents, I am opening $19 early access.
+If you are building with Codex/Claude/Cursor/local agents, I am opening the $19/month Windows desktop subscription.
 ```
 
 Collaborator outreach DM:
@@ -177,7 +166,7 @@ Collaborator outreach DM:
 ```text
 Hey, I built a local-first project memory tool for AI builders called Continuity Layer.
 
-It helps agents stop losing project context by exposing continuity packets, decisions, checks, and draft-only updates through CLI/MCP.
+It helps agents stop losing project context through continuity packets, decisions, checks, and review-safe local memory.
 
 Would you want a free early copy to test or demo? If it fits your audience, I can also track referrals manually for the first launch.
 ```
@@ -186,7 +175,8 @@ Would you want a free early copy to test or demo? If it fits your audience, I ca
 
 - Windows is the first packaged target.
 - Installer is not code-signed yet.
-- No hosted sync or account system.
+- No hosted sync or hosted project storage.
+- Subscription validation requires periodic internet access.
 - No automatic command execution.
 - No automatic patch application.
 - Agent updates create drafts until reviewed.

@@ -1,5 +1,7 @@
 # Agent Setup
 
+> Developer preview: CLI and MCP connectors are not packaged in the public desktop subscription yet. These source-repo commands remain useful for internal release proof and invited technical testing.
+
 Continuity Layer exposes local project memory to humans and AI agents through the local API, CLI, and MCP server.
 
 Start the API first:

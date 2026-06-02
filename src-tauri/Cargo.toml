@@ -5,6 +5,10 @@ description = "Continuity Layer desktop app"
 authors = ["Continuity Layer"]
 edition = "2021"
 
+[features]
+default = []
+founder-build = []
+
 [lib]
 name = "continuity_layer_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
@@ -15,6 +19,7 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 chrono = { version = "0.4", features = ["serde"] }
 regex = "1"
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
 rusqlite = { version = "0.32", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

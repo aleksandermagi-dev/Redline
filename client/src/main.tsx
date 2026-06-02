@@ -3,8 +3,9 @@ import { createRoot } from "react-dom/client";
 import type { BenchmarkProfile, ContinuityPacket, DecisionReviewState, DecisionReviewSuggestion, ExtractionDraft, MemoryItem, MemoryRecordType, MemoryRepairPreview, MemoryRepairResult, Project, ProjectCandidate, ProjectCheck, ProjectDiscoveryScanResult, ProjectDiscoveryWarning, ProjectImportResult, ProjectMemory, ProjectOverview, ProjectValidationSummary, WorkflowAuditLane, WorkflowAuditPreset, WorkflowModuleDefinition, WorkflowRun } from "../../shared/types";
 import { continuityExplanation, driftExplanation, validationExplanation, workflowEvidenceMeaning } from "../../shared/readability";
 import { normalizeStringList } from "../../shared/listNormalization";
-import { api, chooseNativeProjectFolder, isTauriRuntime } from "./dataClient";
+import { activateDesktopLicense, api, chooseNativeProjectFolder, deactivateDesktopLicense, getDesktopLicenseState, isTauriRuntime, refreshDesktopLicense, type LicenseState } from "./dataClient";
 import { browserFileToPayload, prepareBrowserFolderPayload, selectedFolderName } from "./filePayload";
+import { licenseHeadline, shouldShowActivation } from "./licensePresentation";
 import "./styles.css";
 
 const tabs = ["Overview", "Decision Review", "Validation", "Memory", "Project Health", "Workflows", "Timeline / History", "Decisions / Why", "Branches", "Tasks", "Drift / Contradictions", "Docs / Copy Warnings", "Reports", "Local Access"];
@@ -42,6 +43,9 @@ function App() {
   const [reportPreview, setReportPreview] = useState<{ title: string; content: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [licenseState, setLicenseState] = useState<LicenseState | undefined>();
+  const [licenseLoading, setLicenseLoading] = useState(isTauriRuntime());
+  const [licenseKey, setLicenseKey] = useState("");
 
   function clearProjectTransientState() {
     setError("");
@@ -108,12 +112,53 @@ function App() {
   }
 
   useEffect(() => {
+    getDesktopLicenseState().then(setLicenseState).catch((err) => setError(err.message)).finally(() => setLicenseLoading(false));
     refreshProjects().catch((err) => setError(err.message));
     api<WorkflowModuleDefinition[]>("/api/workflows/modules").then((modules) => {
       setWorkflowModules(modules);
       setSelectedWorkflow(modules[0]?.id ?? "pr-reviewer");
     }).catch((err) => setError(err.message));
   }, []);
+
+  async function activateSubscription() {
+    if (!licenseKey.trim()) return;
+    setBusy(true);
+    setError("");
+    try {
+      setLicenseState(await activateDesktopLicense(licenseKey));
+      setLicenseKey("");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not activate license");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function refreshSubscription() {
+    setBusy(true);
+    setError("");
+    try {
+      setLicenseState(await refreshDesktopLicense());
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not refresh license");
+      setLicenseState(await getDesktopLicenseState());
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function deactivateSubscription() {
+    if (!window.confirm("Deactivate this Continuity Layer license on this computer? Your local project memory will remain on disk.")) return;
+    setBusy(true);
+    setError("");
+    try {
+      setLicenseState(await deactivateDesktopLicense());
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not deactivate license");
+    } finally {
+      setBusy(false);
+    }
+  }
 
   useEffect(() => {
     refreshOverview().catch((err) => setError(err.message));
@@ -608,6 +653,12 @@ function App() {
     drift: overview.driftWarnings.length,
     docsWarnings: overview.signals.filter((item) => item.signal_type === "docs-warning").length
   } : { decisions: 0, branches: 0, tasks: 0, drift: 0, docsWarnings: 0 }, [overview]);
+  const readOnly = Boolean(licenseState?.read_only);
+
+  if (licenseLoading) return <LicenseLoading />;
+  if (isTauriRuntime() && shouldShowActivation(licenseState)) {
+    return <ActivationScreen state={licenseState!} licenseKey={licenseKey} setLicenseKey={setLicenseKey} busy={busy} error={error} onActivate={activateSubscription} />;
+  }
 
   return (
     <main className="appShell">
@@ -619,7 +670,7 @@ function App() {
         <section className="createPanel">
           <input aria-label="Project name" placeholder="Project name" value={newProject.name} onChange={(event) => setNewProject({ ...newProject, name: event.target.value })} />
           <textarea aria-label="Project description" placeholder="Short project description" value={newProject.description} onChange={(event) => setNewProject({ ...newProject, description: event.target.value })} />
-          <button onClick={createProject} disabled={busy || !newProject.name.trim()}>Create project</button>
+          <button onClick={createProject} disabled={busy || readOnly || !newProject.name.trim()}>Create project</button>
         </section>
         <nav className="projectList" aria-label="Projects">
           {projects.map((project) => (
@@ -633,12 +684,13 @@ function App() {
 
       <section className="workspace">
         {error && <div className="error">{error}</div>}
+        {licenseState && <LicenseBanner state={licenseState} busy={busy} onRefresh={refreshSubscription} onDeactivate={deactivateSubscription} />}
         <section className="onboardingPanel">
           <div>
             <p className="eyebrow">Project onboarding</p>
-            <h3>Add a project folder or single file</h3>
+            <h3>{isTauriRuntime() ? "Add a project folder" : "Add a project folder or single file"}</h3>
             <p className="muted">Build shared project memory for humans and AI agents: scan a project, track decisions and drift, then hand assistants compact continuity packets instead of re-explaining the whole project.</p>
-            <p className="helperText">Pick a folder or file first. Continuity Layer will inspect it, explain what it found, and wait for you before saving suggested project memory.</p>
+            <p className="helperText">{isTauriRuntime() ? "Pick a folder first. Continuity Layer will inspect it, explain what it found, and wait for you before saving suggested project memory." : "Pick a folder or file first. Continuity Layer will inspect it, explain what it found, and wait for you before saving suggested project memory."}</p>
           </div>
           <div className="launchTrust">
             <span>Local-first SQLite memory</span>
@@ -648,7 +700,7 @@ function App() {
           </div>
           <div className="onboardingActions">
             {isTauriRuntime() ? (
-              <button className="filePicker nativePicker" onClick={addProjectFolder} disabled={busy}>Add Project Folder</button>
+              <button className="filePicker nativePicker" onClick={addProjectFolder} disabled={busy || readOnly}>Add Project Folder</button>
             ) : (
               <label className="filePicker">
                 Add Project Folder
@@ -660,11 +712,11 @@ function App() {
                     scanProjectsFromFolder(event.currentTarget.files);
                     event.currentTarget.value = "";
                   }}
-                  disabled={busy}
+                  disabled={busy || readOnly}
                 />
               </label>
             )}
-            <label className="filePicker secondaryPicker">
+            {!isTauriRuntime() && <label className="filePicker secondaryPicker">
               Add Single File
               <input
                 type="file"
@@ -673,16 +725,16 @@ function App() {
                   addFile(event.currentTarget.files);
                   event.currentTarget.value = "";
                 }}
-                disabled={busy}
+                disabled={busy || readOnly}
               />
-            </label>
+            </label>}
             <div className="pathScan">
               <input placeholder="C:\Users\you\Projects" value={scanRootPath} onChange={(event) => setScanRootPath(event.target.value)} />
-              <button onClick={scanProjectsFromPath} disabled={busy || !scanRootPath.trim()}>Scan path</button>
+              <button onClick={scanProjectsFromPath} disabled={busy || readOnly || !scanRootPath.trim()}>Scan path</button>
             </div>
           </div>
           <p className="folderStatus">{scanStatus}</p>
-          <section className="agentAccessCallout">
+          {!isTauriRuntime() && <section className="agentAccessCallout">
             <div>
               <p className="eyebrow">Agent access</p>
               <h4>Give Codex, Claude, Cursor-style tools, or local agents compact project context.</h4>
@@ -692,7 +744,7 @@ function App() {
               <code>npm run continuity -- packet --project "Project name" --budget small</code>
               <code>npm run mcp</code>
             </div>
-          </section>
+          </section>}
           {scanWarnings.length > 0 && (
             <div className="scanWarnings">
               {scanWarnings.map((warning) => <p key={`${warning.code}-${warning.message}`} className={warning.severity === "warning" ? "scanWarning strong" : "scanWarning"}>{warning.warning_explanation ?? warning.message}</p>)}
@@ -706,12 +758,12 @@ function App() {
                 expanded={expandedCandidates.has(candidate.id)}
                 onToggle={() => toggleCandidatePreview(candidate.id)}
                 onTrack={() => trackCandidate(candidate)}
-                busy={busy}
+                busy={busy || readOnly}
               />)}
             </div>
           )}
           {!busy && !candidates.length && scanWarnings.some((warning) => warning.code === "no-candidates") && (
-            <p className="muted">Try choosing the repository root, a parent folder that contains project folders, or a README/config file with Add Single File.</p>
+            <p className="muted">{isTauriRuntime() ? "Try choosing the repository root or a parent folder that contains project folders." : "Try choosing the repository root, a parent folder that contains project folders, or a README/config file with Add Single File."}</p>
           )}
         </section>
         {!overview ? (
@@ -731,7 +783,7 @@ function App() {
                   <Metric label="Drift Spots" value={counts.drift} />
                   <Metric label="Docs Warnings" value={counts.docsWarnings} />
                 </div>
-                <button className="dangerButton" onClick={deleteSelectedProject} disabled={busy}>Delete project</button>
+                <button className="dangerButton" onClick={deleteSelectedProject} disabled={busy || readOnly}>Delete project</button>
               </div>
             </header>
 
@@ -739,7 +791,7 @@ function App() {
               <textarea value={note} onChange={(event) => setNote(event.target.value)} placeholder="Paste a project summary, update, chat log excerpt, repo note, or decision context..." />
               <div className="intakeActions">
                 <span>I will read this update, suggest memory changes, and wait for review before saving them.</span>
-                <button onClick={submitUpdate} disabled={busy || !note.trim()}>Extract update</button>
+                <button onClick={submitUpdate} disabled={busy || readOnly || !note.trim()}>Extract update</button>
               </div>
             </section>
 
@@ -1517,6 +1569,64 @@ function MemoryCard({ item, onArchive, onRestore, onAcceptSource, onDismissDraft
     {item.status === "active" && <button className="secondaryButton" onClick={() => onArchive(item)} disabled={busy}>Archive</button>}
     {item.status === "archived" && <button onClick={() => onRestore(item)} disabled={busy}>Restore</button>}
   </article>;
+}
+
+function LicenseLoading() {
+  return <main className="licenseShell">
+    <section className="licensePanel">
+      <p className="eyebrow">Continuity Layer</p>
+      <h1>Checking subscription</h1>
+      <p className="muted">Your project files and Continuity Layer memory stay on this computer.</p>
+    </section>
+  </main>;
+}
+
+function ActivationScreen({ state, licenseKey, setLicenseKey, busy, error, onActivate }: {
+  state: LicenseState;
+  licenseKey: string;
+  setLicenseKey: (value: string) => void;
+  busy: boolean;
+  error: string;
+  onActivate: () => void;
+}) {
+  return <main className="licenseShell">
+    <section className="licensePanel">
+      <p className="eyebrow">Continuity Layer Subscription</p>
+      <h1>Activate your local workspace</h1>
+      <p>{state.message}</p>
+      <p className="helperText">Your scans, project files, reports, and SQLite memory remain local. Activation sends only license metadata to Lemon Squeezy.</p>
+      {error && <div className="error">{error}</div>}
+      <label>
+        License key
+        <input autoFocus type="password" autoComplete="off" placeholder="Paste the key from your receipt" value={licenseKey} onChange={(event) => setLicenseKey(event.target.value)} />
+      </label>
+      <div className="licenseActions">
+        <button onClick={onActivate} disabled={busy || !licenseKey.trim()}>Activate license</button>
+        <a className="secondaryButton" href={state.buy_url} target="_blank" rel="noreferrer">Buy subscription</a>
+      </div>
+      <p className="helperText">One subscription activates up to two computers. Temporary network outages receive a seven-day offline grace period.</p>
+    </section>
+  </main>;
+}
+
+function LicenseBanner({ state, busy, onRefresh, onDeactivate }: {
+  state: LicenseState;
+  busy: boolean;
+  onRefresh: () => void;
+  onDeactivate: () => void;
+}) {
+  const attention = state.read_only || state.mode === "offline-grace";
+  return <section className={attention ? "licenseBanner attention" : "licenseBanner"}>
+    <div>
+      <strong>{licenseHeadline(state)}</strong>
+      <p>{state.message}{state.mode === "offline-grace" ? ` ${state.grace_days_remaining ?? 0} day(s) remaining.` : ""}</p>
+    </div>
+    {state.mode !== "founder" && <div className="licenseActions">
+      {state.read_only && <a className="secondaryButton" href={state.buy_url} target="_blank" rel="noreferrer">Renew subscription</a>}
+      <button onClick={onRefresh} disabled={busy}>Refresh license</button>
+      <button className="secondaryButton" onClick={onDeactivate} disabled={busy}>Deactivate device</button>
+    </div>}
+  </section>;
 }
 
 createRoot(document.getElementById("root")!).render(<App />);

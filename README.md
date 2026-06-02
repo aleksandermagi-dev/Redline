@@ -27,7 +27,7 @@ Continuity Layer tracks not just what changed, but why it changed: decisions, br
 
 ## Early Access
 
-Continuity Layer is being prepared for **$19 paid early access** for AI builders, plus an optional **$99 setup session** for buyers who want help connecting a real project and AI workflow.
+Continuity Layer is being prepared as a **$19/month Windows desktop subscription** for AI builders. The public desktop build keeps project files, scans, reports, and SQLite memory local while validating subscription access through Lemon Squeezy.
 
 Launch line:
 
@@ -45,7 +45,7 @@ Buyer-facing launch material:
 - [Release checklist](docs/RELEASE_CHECKLIST.md)
 - [Product page copy](docs/PRODUCT_PAGE_COPY.md)
 
-Payment is handled through the external Lemon Squeezy checkout linked from the launch page. Setup-session requests and beta feedback currently go through the Tally form. There is no in-app billing, license enforcement, hosted account system, or automatic patch application in this release.
+Payment and subscription license keys are handled through Lemon Squeezy. Public desktop builds require activation and periodic validation, with a seven-day offline grace period and read-only local memory after expiry. There is no hosted project storage, in-app billing, or automatic patch application.
 
 ## Setup
 
@@ -148,7 +148,7 @@ Validation memory is consolidated. Repeated detected checks do not become a pile
 
 ## For AI Agents
 
-Continuity Layer is designed to help humans and AI agents stop re-explaining the same project over and over. It provides shared continuity memory for current state, recent changes, relevant decisions, detected checks, drift risks, and review-safe updates.
+Continuity Layer is designed to help humans and AI agents stop re-explaining the same project over and over. The public subscription launches desktop-first with packet exports for handoff. CLI and MCP remain developer-preview surfaces until standalone licensed connectors are packaged.
 
 Start the local API first:
 

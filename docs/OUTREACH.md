@@ -4,8 +4,7 @@ Goal: get the first 3-10 serious users before a broad launch.
 
 Success criteria:
 
-- 3 paid early-access users, or
-- 1 setup-session buyer, or
+- 3 paid subscribers, or
 - 5 serious testers who scan real projects and give feedback.
 
 ## 10-Person Private Beta Checklist
@@ -30,9 +29,9 @@ Track this manually in a spreadsheet or project note:
 ```text
 I built Continuity Layer because I got tired of re-explaining the same project context to AI tools.
 
-It is local-first project memory for humans and AI agents: current state, decisions, drift, detected checks, and compact continuity packets through CLI/MCP.
+It is local-first project memory for humans and AI agents: current state, decisions, drift, detected checks, and compact continuity packet exports.
 
-Early access is $19. I am looking for AI builders who want to test it on real messy projects and tell me whether it actually reduces context re-explaining.
+The Windows desktop subscription is $19/month. I am looking for AI builders who want to test it on real messy projects and tell me whether it actually reduces context re-explaining.
 ```
 
 ## AI-Builder Pain-Point Post
@@ -42,7 +41,7 @@ AI coding tools are powerful, but they still forget why your project is shaped t
 
 Continuity Layer gives agents a compact, sourced project packet: what changed, why, what is unresolved, and what checks matter.
 
-If you are building with Codex/Claude/Cursor/local agents, I am opening $19 early access.
+If you are building with Codex/Claude/Cursor/local agents, I am opening the $19/month Windows desktop subscription.
 ```
 
 ## Short Product Post
@@ -52,15 +51,7 @@ Stop re-explaining your project to AI.
 
 Continuity Layer gives AI assistants a compact local memory packet for your project: current state, recent changes, decisions, checks, drift risks, and what needs review next.
 
-Windows private beta is open for $19.
-```
-
-## Setup-Service Pitch
-
-```text
-If you have a serious AI-heavy project and want help wiring Continuity Layer into it, I am offering a $99 setup session.
-
-We will scan the project, generate a continuity packet, review detected checks, and connect CLI/MCP access for your assistant workflow.
+The Windows desktop subscription is open for $19/month.
 ```
 
 ## Collaborator Or Referral DM
@@ -68,7 +59,7 @@ We will scan the project, generate a continuity packet, review detected checks, 
 ```text
 Hey, I built a local-first project memory tool for AI builders called Continuity Layer.
 
-It helps agents stop losing project context by exposing continuity packets, decisions, checks, and draft-only updates through CLI/MCP.
+It helps agents stop losing project context through continuity packets, decisions, checks, and review-safe local memory.
 
 Would you want a free early copy to test or demo? If it fits your audience, I can track referrals manually for the first launch.
 ```
@@ -78,9 +69,9 @@ Would you want a free early copy to test or demo? If it fits your audience, I ca
 ```text
 Hey, quick question: do you ever lose time re-explaining project context to AI coding tools?
 
-I am testing Continuity Layer, a local-first project memory app that gives agents compact continuity packets through CLI/MCP.
+I am testing Continuity Layer, a local-first project memory app that exports compact continuity packets for AI handoff.
 
-I am looking for a few AI builders to try it on real projects. Early access is $19, but I mostly want sharp feedback from people who actually use AI tools heavily.
+I am looking for a few AI builders to try it on real projects. The Windows desktop subscription is $19/month, but I mostly want sharp feedback from people who actually use AI tools heavily.
 ```
 
 ## Follow-Up Questions

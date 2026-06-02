@@ -5,7 +5,7 @@ Use this copy for Lemon Squeezy, Gumroad, Stripe Payment Links, Tally descriptio
 ## Product Name
 
 ```text
-Continuity Layer Early Access
+Continuity Layer Desktop Subscription
 ```
 
 ## Short Tagline
@@ -31,7 +31,7 @@ Continuity Layer helps AI builders give Codex, Claude, Cursor-style tools, and l
 ```text
 AI tools can write code fast, but they still forget why your project is shaped the way it is.
 
-Continuity Layer is a local-first desktop app for AI builders who want shared project memory for humans and agents. It scans a project folder, detects useful docs and validation checks, tracks decisions and unresolved branches, generates health/drift reports, and exposes compact continuity packets through CLI and MCP.
+Continuity Layer is a local-first desktop app for AI builders who want shared project memory for humans and agents. It scans a project folder, detects useful docs and validation checks, tracks decisions and unresolved branches, generates health/drift reports, and exports compact continuity packets for agent handoff.
 
 Use it when you want an assistant to understand:
 - what the project currently is
@@ -43,7 +43,7 @@ Use it when you want an assistant to understand:
 
 Agent writes are review-safe. Updates create drafts until you accept them. Detected commands are recommended, not auto-run. Project files are not silently mutated.
 
-Early access includes the Windows desktop build, local API/CLI/MCP access, setup docs, demo workflow, and a feedback path while the product is still being shaped with real users.
+The subscription includes the Windows desktop build, local-first project memory, continuity packet exports, setup docs, demo workflow, and a feedback path while the product is still being shaped with real users.
 ```
 
 ## What Buyers Get
@@ -55,7 +55,8 @@ Early access includes the Windows desktop build, local API/CLI/MCP access, setup
 - Detected checks and project signals
 - Project health and drift reports
 - Continuity packets for AI assistants
-- CLI and MCP agent access
+- Continuity packet exports for agent handoff
+- Subscription activation with a seven-day offline grace period
 - Draft-only agent updates
 - Setup and demo documentation
 - Founder feedback channel
@@ -89,30 +90,20 @@ Continuity Layer is local-first and review-safe.
 ```text
 - Windows is the first packaged target
 - The installer is not code-signed yet, so Windows may show a SmartScreen warning
-- No hosted account system or sync yet
-- No license enforcement yet
+- No hosted project storage or sync
+- Periodic online subscription validation is required
 - No automatic patch application yet
 - Early access is for paid validation and feedback
-```
-
-## Setup Service Copy
-
-```text
-Continuity Layer Setup Session - $99
-
-For builders who want help applying Continuity Layer to a real project.
-
-We will scan your project, review detected checks and project health, generate a continuity packet, connect CLI/MCP usage for your AI workflow, and identify what would make the project easier for agents to help with.
 ```
 
 ## Purchase Confirmation Message
 
 ```text
-Thanks for getting Continuity Layer early access.
+Thanks for subscribing to Continuity Layer.
 
-You will receive the current Windows build, setup docs, and feedback form. Start by scanning one real project, generating a health report, and asking your assistant for a small continuity packet.
+Download the current Windows build and copy the license key from this receipt. On first launch, paste the key to activate this computer. Your project files, scans, reports, and Continuity Layer memory stay local; only subscription metadata is checked online.
 
-If setup is confusing, use the feedback form and mention what AI tool you are trying to connect.
+Start by scanning one real project, generating a health report, and exporting a small continuity packet for your assistant. If setup is confusing, use the feedback form and mention what AI tool you use.
 ```
 
 ## Tally Feedback Form Intro

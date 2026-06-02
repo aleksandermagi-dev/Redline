@@ -1,4 +1,7 @@
+mod licensing;
+
 use chrono::Utc;
+use licensing::LicenseManager;
 use regex::Regex;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
@@ -9,6 +12,31 @@ use walkdir::WalkDir;
 
 struct AppState {
     db: Mutex<Connection>,
+    licensing: Mutex<LicenseManager>,
+}
+
+fn require_premium(state: &tauri::State<'_, AppState>) -> Result<(), String> {
+    state.licensing.lock().map_err(app_error)?.require_premium()
+}
+
+#[tauri::command]
+fn get_license_state(state: tauri::State<'_, AppState>) -> Result<Value, String> {
+    Ok(state.licensing.lock().map_err(app_error)?.refresh_if_due())
+}
+
+#[tauri::command]
+fn activate_license(state: tauri::State<'_, AppState>, license_key: String) -> Result<Value, String> {
+    state.licensing.lock().map_err(app_error)?.activate(&license_key)
+}
+
+#[tauri::command]
+fn refresh_license(state: tauri::State<'_, AppState>) -> Result<Value, String> {
+    state.licensing.lock().map_err(app_error)?.refresh()
+}
+
+#[tauri::command]
+fn deactivate_license(state: tauri::State<'_, AppState>) -> Result<Value, String> {
+    state.licensing.lock().map_err(app_error)?.deactivate()
 }
 
 fn now() -> String {
@@ -439,6 +467,7 @@ fn is_pytest_cache_noise(text: &str) -> bool {
 
 #[tauri::command]
 fn create_project(state: tauri::State<'_, AppState>, input: Value) -> Result<Value, String> {
+    require_premium(&state)?;
     let db = state.db.lock().map_err(app_error)?;
     let project_id = id();
     let ts = now();
@@ -467,6 +496,7 @@ fn create_project(state: tauri::State<'_, AppState>, input: Value) -> Result<Val
 
 #[tauri::command]
 fn delete_project(state: tauri::State<'_, AppState>, project_id: String) -> Result<Value, String> {
+    require_premium(&state)?;
     let db = state.db.lock().map_err(app_error)?;
     let changed = db.execute("DELETE FROM projects WHERE id=?", [project_id]).map_err(app_error)?;
     if changed == 0 {
@@ -743,6 +773,7 @@ fn query_workflow_runs(db: &Connection, project_id: &str) -> rusqlite::Result<Ve
 
 #[tauri::command]
 fn add_project_update(state: tauri::State<'_, AppState>, project_id: String, input: Value) -> Result<Value, String> {
+    require_premium(&state)?;
     let db = state.db.lock().map_err(app_error)?;
     let note = input["note"].as_str().unwrap_or("").trim();
     if note.is_empty() {
@@ -771,6 +802,7 @@ fn create_event_and_draft(db: &Connection, project_id: &str, event_type: &str, n
 
 #[tauri::command]
 fn accept_extraction(state: tauri::State<'_, AppState>, project_id: String, run_id: String, _input: Value) -> Result<Value, String> {
+    require_premium(&state)?;
     let db = state.db.lock().map_err(app_error)?;
     let draft: Value = db.query_row("SELECT id,event_id,payload FROM extraction_drafts WHERE project_id=? AND run_id=? AND accepted_at IS NULL AND dismissed_at IS NULL", params![project_id, run_id], |row| {
         Ok(json!({"id": row.get::<_, String>(0)?, "event_id": row.get::<_, String>(1)?, "payload": parse_json(row.get::<_, String>(2)?, json!({}))}))
@@ -819,6 +851,7 @@ fn get_decision_review(state: tauri::State<'_, AppState>, project_id: String) ->
 
 #[tauri::command]
 fn approve_decision_suggestion(state: tauri::State<'_, AppState>, project_id: String, draft_id: String, decision_index: i64) -> Result<Value, String> {
+    require_premium(&state)?;
     let db = state.db.lock().map_err(app_error)?;
     let draft = pending_draft_by_id(&db, &project_id, &draft_id)?.ok_or_else(|| "Decision suggestion not found.".to_string())?;
     if has_decision_review(&db, &project_id, &draft_id, decision_index)? {
@@ -839,6 +872,7 @@ fn approve_decision_suggestion(state: tauri::State<'_, AppState>, project_id: St
 
 #[tauri::command]
 fn dismiss_decision_suggestion(state: tauri::State<'_, AppState>, project_id: String, draft_id: String, decision_index: i64, input: Value) -> Result<Value, String> {
+    require_premium(&state)?;
     let db = state.db.lock().map_err(app_error)?;
     let draft = pending_draft_by_id(&db, &project_id, &draft_id)?.ok_or_else(|| "Decision suggestion not found.".to_string())?;
     if has_decision_review(&db, &project_id, &draft_id, decision_index)? {
@@ -991,7 +1025,8 @@ fn list_workflow_modules() -> Result<Value, String> {
 }
 
 #[tauri::command]
-fn scan_local_projects(input: Value) -> Result<Value, String> {
+fn scan_local_projects(state: tauri::State<'_, AppState>, input: Value) -> Result<Value, String> {
+    require_premium(&state)?;
     let root = input["rootPath"].as_str().ok_or_else(|| "A local rootPath is required in desktop mode.".to_string())?;
     scan_path(Path::new(root))
 }
@@ -1320,6 +1355,7 @@ fn key_similarity(a: &[String], b: &[String]) -> f64 {
 
 #[tauri::command]
 fn track_candidate(state: tauri::State<'_, AppState>, input: Value) -> Result<Value, String> {
+    require_premium(&state)?;
     let candidate = input.get("candidate").unwrap_or(&input);
     let db = state.db.lock().map_err(app_error)?;
     let project = create_project_from_candidate(&db, candidate)?;
@@ -1353,6 +1389,7 @@ fn create_project_from_candidate(db: &Connection, candidate: &Value) -> Result<V
 
 #[tauri::command]
 fn add_folder_snapshot(state: tauri::State<'_, AppState>, project_id: String, input: Value) -> Result<Value, String> {
+    require_premium(&state)?;
     let db = state.db.lock().map_err(app_error)?;
     if let Some(path) = input["folderPath"].as_str() {
         let result = scan_path(Path::new(path))?;
@@ -1368,6 +1405,7 @@ fn add_folder_snapshot(state: tauri::State<'_, AppState>, project_id: String, in
 
 #[tauri::command]
 fn generate_health_report(state: tauri::State<'_, AppState>, project_id: String) -> Result<Value, String> {
+    require_premium(&state)?;
     let db = state.db.lock().map_err(app_error)?;
     let overview = overview_value(&db, &project_id).map_err(app_error)?;
     let branches = count_where(&db, "branch_records", &project_id, "status NOT IN ('merged','abandoned')")?;
@@ -1448,6 +1486,7 @@ fn get_validation_summary(state: tauri::State<'_, AppState>, project_id: String)
 
 #[tauri::command]
 fn refresh_validation_summary(state: tauri::State<'_, AppState>, project_id: String, input: Value) -> Result<Value, String> {
+    require_premium(&state)?;
     let db = state.db.lock().map_err(app_error)?;
     get_project_value(&db, &project_id).map_err(app_error)?.ok_or_else(|| "Project not found.".to_string())?;
     refresh_validation_summary_db(
@@ -1655,6 +1694,7 @@ fn get_project_memory(state: tauri::State<'_, AppState>, project_id: String) -> 
 
 #[tauri::command]
 fn archive_memory(state: tauri::State<'_, AppState>, project_id: String, record_type: String, record_id: String, input: Value) -> Result<Value, String> {
+    require_premium(&state)?;
     let db = state.db.lock().map_err(app_error)?;
     let table = memory_table(&record_type).ok_or_else(|| "Unsupported memory type.".to_string())?;
     let reason = input["reason"].as_str().unwrap_or("");
@@ -1670,6 +1710,7 @@ fn archive_memory(state: tauri::State<'_, AppState>, project_id: String, record_
 
 #[tauri::command]
 fn restore_memory(state: tauri::State<'_, AppState>, project_id: String, record_type: String, record_id: String) -> Result<Value, String> {
+    require_premium(&state)?;
     let db = state.db.lock().map_err(app_error)?;
     let table = memory_table(&record_type).ok_or_else(|| "Unsupported memory type.".to_string())?;
     let changed = db.execute(
@@ -1684,6 +1725,7 @@ fn restore_memory(state: tauri::State<'_, AppState>, project_id: String, record_
 
 #[tauri::command]
 fn accept_source_memory(state: tauri::State<'_, AppState>, project_id: String, record_id: String) -> Result<Value, String> {
+    require_premium(&state)?;
     let db = state.db.lock().map_err(app_error)?;
     let ts = now();
     let changed = db.execute(
@@ -1698,6 +1740,7 @@ fn accept_source_memory(state: tauri::State<'_, AppState>, project_id: String, r
 
 #[tauri::command]
 fn dismiss_extraction_draft(state: tauri::State<'_, AppState>, project_id: String, draft_id: String, input: Value) -> Result<Value, String> {
+    require_premium(&state)?;
     let db = state.db.lock().map_err(app_error)?;
     let ts = now();
     let reason = input["reason"].as_str().unwrap_or("Dismissed from Memory tab.");
@@ -1721,6 +1764,7 @@ fn memory_repair_preview(state: tauri::State<'_, AppState>, project_id: String) 
 
 #[tauri::command]
 fn memory_repair_apply(state: tauri::State<'_, AppState>, project_id: String) -> Result<Value, String> {
+    require_premium(&state)?;
     let db = state.db.lock().map_err(app_error)?;
     get_project_value(&db, &project_id).map_err(app_error)?.ok_or_else(|| "Project not found.".to_string())?;
     let preview = memory_repair_preview_value(&db, &project_id).map_err(app_error)?;
@@ -1975,6 +2019,7 @@ fn get_azari_trial_benchmark() -> Result<Value, String> {
 
 #[tauri::command]
 fn run_workflow(state: tauri::State<'_, AppState>, project_id: String, module_id: String, input: Value) -> Result<Value, String> {
+    require_premium(&state)?;
     let db = state.db.lock().map_err(app_error)?;
     let overview = overview_value(&db, &project_id).map_err(app_error)?;
     let report = input["validationReport"].as_str().unwrap_or("");
@@ -2177,6 +2222,7 @@ fn enrich_workflow_output(mut output: Value) -> Value {
 
 #[tauri::command]
 fn accept_workflow(state: tauri::State<'_, AppState>, project_id: String, run_id: String, _input: Value) -> Result<Value, String> {
+    require_premium(&state)?;
     let db = state.db.lock().map_err(app_error)?;
     let output: Value = db.query_row("SELECT output FROM workflow_runs WHERE id=? AND project_id=? AND status='draft'", params![run_id, project_id], |row| Ok(parse_json(row.get::<_, String>(0)?, json!({})))).map_err(app_error)?;
     let ts = now();
@@ -2192,6 +2238,7 @@ fn accept_workflow(state: tauri::State<'_, AppState>, project_id: String, run_id
 
 #[tauri::command]
 fn reject_workflow(state: tauri::State<'_, AppState>, project_id: String, run_id: String, input: Value) -> Result<Value, String> {
+    require_premium(&state)?;
     let db = state.db.lock().map_err(app_error)?;
     let ts = now();
     db.execute("UPDATE workflow_runs SET status='rejected', rejection_reason=?, rejected_at=?, updated_at=? WHERE id=? AND project_id=?",
@@ -2208,10 +2255,15 @@ pub fn run() {
             let db_path: PathBuf = app_data.join("project-continuity.sqlite");
             let db = Connection::open(db_path)?;
             migrate(&db)?;
-            app.manage(AppState { db: Mutex::new(db) });
+            let licensing = LicenseManager::new(&app_data).map_err(|err| Box::<dyn std::error::Error>::from(std::io::Error::other(err)))?;
+            app.manage(AppState { db: Mutex::new(db), licensing: Mutex::new(licensing) });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            get_license_state,
+            activate_license,
+            refresh_license,
+            deactivate_license,
             list_projects,
             create_project,
             delete_project,

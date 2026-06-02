@@ -13,6 +13,36 @@ export async function chooseNativeProjectFolder() {
   return typeof selected === "string" ? selected : undefined;
 }
 
+export type LicenseState = {
+  mode: "founder" | "active" | "offline-grace" | "activation-required" | "online-check-required" | "expired";
+  premium_unlocked: boolean;
+  read_only: boolean;
+  message: string;
+  customer_email?: string;
+  last_validated_at?: string;
+  grace_days_remaining?: number;
+  has_license_key?: boolean;
+  buy_url: string;
+  refresh_error?: string;
+};
+
+export async function getDesktopLicenseState() {
+  if (!isTauriRuntime()) return undefined;
+  return invoke<LicenseState>("get_license_state");
+}
+
+export async function activateDesktopLicense(licenseKey: string) {
+  return invoke<LicenseState>("activate_license", { licenseKey });
+}
+
+export async function refreshDesktopLicense() {
+  return invoke<LicenseState>("refresh_license");
+}
+
+export async function deactivateDesktopLicense() {
+  return invoke<LicenseState>("deactivate_license");
+}
+
 function parseBody(options?: HttpOptions) {
   if (!options?.body || typeof options.body !== "string") return {};
   try {

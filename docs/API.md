@@ -187,6 +187,8 @@ Archived records are hidden from default overview lists and continuity packets, 
 
 ## CLI And MCP Agent Access
 
+> Developer preview: these source-repo connectors are not packaged in the public desktop subscription yet.
+
 The CLI and MCP server use the local HTTP API. Start the API first with `npm run start` or `npm run dev`.
 
 CLI commands:

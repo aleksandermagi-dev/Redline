@@ -26,6 +26,24 @@ cd ..
 npm run tauri:build
 ```
 
+Before building the public installer, set the Lemon Squeezy subscription identifiers and final monthly checkout URL in the build environment:
+
+```powershell
+$env:CONTINUITY_LEMON_PRODUCT_ID="<monthly-product-id>"
+$env:CONTINUITY_LEMON_VARIANT_ID="<monthly-variant-id>"
+$env:CONTINUITY_CHECKOUT_URL="<monthly-checkout-url>"
+npm run tauri:build
+```
+
+Founder-only offline builds are separate private artifacts:
+
+```powershell
+cd src-tauri
+cargo build --release --features founder-build
+```
+
+Never upload a `founder-build` artifact to Lemon Squeezy.
+
 Current Windows installer output:
 
 ```text
@@ -43,6 +61,8 @@ src-tauri\target\release\continuity-layer.exe
 - Open the web app at `http://127.0.0.1:5173`.
 - Confirm the API responds at `http://127.0.0.1:8787/api/projects`.
 - Install or run the Tauri app.
+- Confirm a fresh public install opens the license activation screen.
+- Activate a Lemon Squeezy test subscription license.
 - Scan `fixtures/azari-continuity-trial`.
 - Track the candidate.
 - Generate Project Health.
@@ -51,21 +71,21 @@ src-tauri\target\release\continuity-layer.exe
 - Record an agent update and confirm it creates a pending draft.
 - Fetch a continuity packet and record a draft update through MCP.
 - Confirm no imported source files are modified.
+- Confirm an expired license keeps local memory readable and exportable while premium mutations are blocked.
 
 ## Launch Page
 
 - Open `site/index.html` through a local static server.
 - Confirm the page contains:
-  - `Continuity Layer Early Access - $19`
-  - `Setup Session - $99`
-  - `https://linnuteeinnovations.lemonsqueezy.com/checkout/buy/d672a3ab-665e-488d-ba78-44f59c0b0140`
-  - `https://tally.so/r/VLbJVy`
+  - `Continuity Layer Subscription - $19/month`
+  - the final Lemon Squeezy monthly checkout URL
   - `Known limitations`
   - `What happens after purchase`
-- Dedicated $99 setup checkout is still optional; setup requests currently use the feedback form.
 - Confirm demo copy only references `fixtures/azari-continuity-trial`.
 
-## Agent Access
+## Developer-Preview Agent Access
+
+CLI and MCP remain internal developer-preview proof until standalone licensed connectors are packaged. They are not public desktop subscription claims yet.
 
 CLI:
 
@@ -89,7 +109,18 @@ Confirm tools:
 - `get_detected_checks`
 - `record_project_update`
 
-Both CLI and MCP must be exercised before release. `npm run proof:launch` scans only `fixtures/azari-continuity-trial`, generates health, verifies CLI packet/update behavior, verifies MCP packet/update behavior, and confirms the fixture README was not modified.
+Both CLI and MCP must still be exercised as internal regression coverage. `npm run proof:launch` scans only `fixtures/azari-continuity-trial`, generates health, verifies CLI packet/update behavior, verifies MCP packet/update behavior, and confirms the fixture README was not modified.
+
+## Subscription Acceptance
+
+- Confirm the implementation repository is private before distributing the installer.
+- Configure the Lemon Squeezy `$19/month` subscription variant.
+- Enable generated license keys with a two-device activation limit.
+- Attach the verified public installer and release notes.
+- Confirm the receipt includes the license key and first-run activation instructions.
+- Complete Lemon Squeezy test-mode proof and one refunded live subscription order.
+- Confirm first activation, second-machine activation, third-machine rejection, refresh, deactivation, expired read-only mode, and seven-day offline grace.
+- Customize the Tally feedback form title and intro before restoring any public feedback link.
 
 ## Signing Status
 
@@ -118,7 +149,8 @@ These must remain ignored/generated:
 
 - Windows is the first packaged target.
 - Desktop app is local-first only.
-- No billing, license enforcement, hosted accounts, or sync.
+- No hosted project storage or sync.
+- Subscription validation requires periodic internet access.
 - No automatic project command execution.
 - No automatic patch application.
 - Agent updates and workflow outputs require review.
@@ -126,7 +158,7 @@ These must remain ignored/generated:
 ## Release Notes Template
 
 ```md
-# Continuity Layer 0.1.0 Early Access
+# Continuity Layer 0.1.0 Desktop Subscription
 
 Continuity Layer is shared project memory for humans and AI agents.
 
@@ -136,10 +168,12 @@ Included:
 - Project folder scanning
 - Health and drift reports
 - Continuity packets
-- CLI and MCP agent access
+- Continuity packet exports for agent handoff
+- Lemon Squeezy subscription activation
+- Seven-day offline grace period
+- Read-only local memory after subscription expiry
 - Review-safe agent updates
-- $19 early-access package
-- Optional $99 setup session
+- $19/month desktop subscription
 
 Known limitations:
 - Not code-signed yet
