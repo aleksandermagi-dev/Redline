@@ -67,7 +67,7 @@ function help() {
     "  continuity review-status --project <id-or-name>",
     "  continuity review-status --path <project-path>",
     "  continuity doctor",
-    "  continuity server status|start|stop|restart",
+    "  continuity server status|start|stop|restart [--desktop-db|--db <sqlite-path>]",
     "  continuity projects",
     "  continuity recent --project <id-or-name>",
     "  continuity decisions --project <id-or-name> --topic <text>",
@@ -76,7 +76,11 @@ function help() {
     "  continuity memory --project <id-or-name>",
     "",
     "Environment:",
-    "  CONTINUITY_API_URL=http://127.0.0.1:8787"
+    "  CONTINUITY_API_URL=http://127.0.0.1:8787",
+    "  PCA_DB_PATH=<sqlite-path>",
+    "",
+    "Desktop app data:",
+    "  continuity server restart --desktop-db"
   ].join("\n");
 }
 
@@ -102,7 +106,7 @@ async function main() {
   else if (command === "handoff") output = await handoff(args);
   else if (command === "review-status") output = await reviewStatus(args);
   else if (command === "doctor") output = await doctor();
-  else if (command === "server") output = await serverCommand(args._[1] ?? "status");
+  else if (command === "server") output = await serverCommand(args._[1] ?? "status", args);
   else throw new Error(`Unknown command: ${command}`);
 
   console.log(typeof output === "string" ? output : compactJson(output));
@@ -248,34 +252,49 @@ async function doctor() {
   };
 }
 
-async function serverCommand(action) {
+async function serverCommand(action, args = {}) {
   if (action === "status") return doctor();
-  if (action === "start") return startServer();
+  if (action === "start") return startServer(args);
   if (action === "stop") return stopServer();
   if (action === "restart") {
     const stopped = await stopServer();
-    const started = await startServer();
+    const started = await startServer(args);
     return { stopped, started };
   }
   throw new Error(`Unknown server command: ${action}`);
 }
 
-async function startServer() {
+async function startServer(args = {}) {
   fs.mkdirSync(logDir, { recursive: true });
   if (await api("/api/projects").then(() => true).catch(() => false)) return { started: false, already_running: true, api_url: apiBase() };
   const tsxCli = path.join(repoRoot, "node_modules", "tsx", "dist", "cli.mjs");
   const out = fs.openSync(apiLog, "a");
   const err = fs.openSync(apiErr, "a");
+  const dbPath = resolveDbPath(args);
   const child = spawn(process.execPath, [tsxCli, "server/src/index.ts"], {
     cwd: repoRoot,
-    env: { ...process.env, PORT: new URL(apiBase()).port || "8787" },
+    env: { ...process.env, PORT: new URL(apiBase()).port || "8787", ...(dbPath ? { PCA_DB_PATH: dbPath } : {}) },
     detached: true,
     stdio: ["ignore", out, err],
     windowsHide: true
   });
   child.unref();
   fs.writeFileSync(apiPidFile, String(child.pid), "utf8");
-  return { started: true, pid: child.pid, api_url: apiBase(), logs: { stdout: apiLog, stderr: apiErr } };
+  return { started: true, pid: child.pid, api_url: apiBase(), db_path: dbPath ?? "repo default", logs: { stdout: apiLog, stderr: apiErr } };
+}
+
+function resolveDbPath(args) {
+  if (args.db) return path.resolve(String(args.db));
+  if (args["desktop-db"]) return desktopDbPath();
+  return process.env.PCA_DB_PATH;
+}
+
+function desktopDbPath() {
+  if (process.platform === "win32") {
+    const appData = process.env.APPDATA ?? path.join(os.homedir(), "AppData", "Roaming");
+    return path.join(appData, "dev.aleksandermagi.continuitylayer", "project-continuity.sqlite");
+  }
+  return path.join(os.homedir(), ".local", "share", "dev.aleksandermagi.continuitylayer", "project-continuity.sqlite");
 }
 
 async function stopServer() {

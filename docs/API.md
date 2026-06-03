@@ -211,9 +211,24 @@ npm run continuity -- session-summary --path "C:\Users\you\Projects\Astra"
 npm run continuity -- handoff --path "C:\Users\you\Projects\Astra" --out "C:\Users\you\Desktop\handoff.md" --offline
 npm run continuity -- doctor
 npm run continuity -- server status
+npm run continuity -- server restart --desktop-db
 ```
 
 The API URL defaults to `http://127.0.0.1:8787`. Override it with `CONTINUITY_API_URL`. `doctor` reports reachability, the expected port, port owner, Continuity server processes, and log paths. `server start` writes logs under the system temp directory and `server stop` only stops a CLI-managed server process.
+
+Use `server restart --desktop-db` when an AI agent or developer CLI should read the same SQLite memory used by the installed Tauri desktop app. On Windows this points the API at:
+
+```text
+%APPDATA%\dev.aleksandermagi.continuitylayer\project-continuity.sqlite
+```
+
+You can also pass an explicit database path:
+
+```bash
+npm run continuity -- server restart --db "C:\Users\you\AppData\Roaming\dev.aleksandermagi.continuitylayer\project-continuity.sqlite"
+```
+
+Without `--desktop-db`, source checkout development continues to use the repo-local `data/project-continuity.sqlite` unless `PCA_DB_PATH` is already set.
 
 Offline packet generation scans local files directly, marks output as `offline_scan_derived: true`, and does not mutate project files. Handoff files are written only when `--out` is explicit.
 

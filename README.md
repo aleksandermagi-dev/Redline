@@ -69,6 +69,16 @@ http://127.0.0.1:8787
 
 The development SQLite database is stored at `data/project-continuity.sqlite` unless `PCA_DB_PATH` is set.
 
+When using the CLI/API as an AI-agent bridge for the installed desktop app, start the API against the desktop SQLite store:
+
+```bash
+npm run continuity -- server restart --desktop-db
+npm run continuity -- projects
+npm run continuity -- packet --project "Selene" --budget small --mode coding-agent
+```
+
+This targets the Windows desktop database at `%APPDATA%\dev.aleksandermagi.continuitylayer\project-continuity.sqlite` instead of the repo-local development database.
+
 ## Verification
 
 ```bash
