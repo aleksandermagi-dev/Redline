@@ -1,0 +1,991 @@
+{
+  "name": "Redline Milestone 1 - 100 change benchmark",
+  "version": "milestone-1",
+  "acceptance_thresholds": {
+    "required_case_count": 100,
+    "minimum_overall_correct_rate": 0.98,
+    "minimum_operation_accuracy": 0.98,
+    "minimum_target_accuracy": 0.98,
+    "minimum_parameter_accuracy": 0.98,
+    "minimum_abstention_accuracy": 0.95,
+    "maximum_false_confident_change_rate": 0,
+    "minimum_continuity_scenario_accuracy": 1
+  },
+  "cases": [
+    {
+      "id": "RDL-001",
+      "action": "ADD",
+      "text": "ADD receptacle R-100 AT 120,90",
+      "target": "R-100",
+      "abstain": false,
+      "tags": [
+        "wording-variation"
+      ]
+    },
+    {
+      "id": "RDL-002",
+      "action": "ADD",
+      "text": "INSTALL receptacle R-101 AT 270,90",
+      "target": "R-101",
+      "abstain": false,
+      "tags": [
+        "wording-variation"
+      ]
+    },
+    {
+      "id": "RDL-003",
+      "action": "ADD",
+      "text": "PLACE receptacle R-102 AT 420,90",
+      "target": "R-102",
+      "abstain": false,
+      "tags": [
+        "wording-variation"
+      ]
+    },
+    {
+      "id": "RDL-004",
+      "action": "ADD",
+      "text": "ADD receptacle R-103 AT 570,90",
+      "target": "R-103",
+      "abstain": false,
+      "tags": [
+        "wording-variation"
+      ]
+    },
+    {
+      "id": "RDL-005",
+      "action": "ADD",
+      "text": "INSTALL receptacle R-104 AT 720,90",
+      "target": "R-104",
+      "abstain": false,
+      "tags": [
+        "wording-variation"
+      ]
+    },
+    {
+      "id": "RDL-006",
+      "action": "ADD",
+      "text": "PLACE receptacle R-105 AT 120,200",
+      "target": "R-105",
+      "abstain": false,
+      "tags": [
+        "wording-variation"
+      ]
+    },
+    {
+      "id": "RDL-007",
+      "action": "ADD",
+      "text": "ADD receptacle R-106 AT 270,200",
+      "target": "R-106",
+      "abstain": false,
+      "tags": [
+        "wording-variation"
+      ]
+    },
+    {
+      "id": "RDL-008",
+      "action": "ADD",
+      "text": "INSTALL receptacle R-107 AT 420,200",
+      "target": "R-107",
+      "abstain": false,
+      "tags": [
+        "wording-variation"
+      ]
+    },
+    {
+      "id": "RDL-009",
+      "action": "ADD",
+      "text": "PLACE receptacle R-108 AT 570,200",
+      "target": "R-108",
+      "abstain": false,
+      "tags": [
+        "wording-variation"
+      ]
+    },
+    {
+      "id": "RDL-010",
+      "action": "ADD",
+      "text": "ADD receptacle R-109 AT 720,200",
+      "target": "R-109",
+      "abstain": false,
+      "tags": [
+        "wording-variation"
+      ]
+    },
+    {
+      "id": "RDL-011",
+      "action": "ADD",
+      "text": "INSTALL receptacle R-110 AT 120,310",
+      "target": "R-110",
+      "abstain": false,
+      "tags": [
+        "wording-variation"
+      ]
+    },
+    {
+      "id": "RDL-012",
+      "action": "ADD",
+      "text": "PLACE receptacle R-111 AT 270,310",
+      "target": "R-111",
+      "abstain": false,
+      "tags": [
+        "wording-variation"
+      ]
+    },
+    {
+      "id": "RDL-013",
+      "action": "ADD",
+      "text": "ADD receptacle R-112 AT 420,310",
+      "target": "R-112",
+      "abstain": false,
+      "tags": [
+        "wording-variation"
+      ]
+    },
+    {
+      "id": "RDL-014",
+      "action": "ADD",
+      "text": "INSTALL receptacle R-113 AT 570,310",
+      "target": "R-113",
+      "abstain": false,
+      "tags": [
+        "wording-variation"
+      ]
+    },
+    {
+      "id": "RDL-015",
+      "action": "ADD",
+      "text": "PLACE receptacle R-114 AT 720,310",
+      "target": "R-114",
+      "abstain": false,
+      "tags": [
+        "wording-variation"
+      ]
+    },
+    {
+      "id": "RDL-016",
+      "action": "ADD",
+      "text": "ADD receptacle at east wall",
+      "abstain": true,
+      "tags": [
+        "missing-parameters"
+      ]
+    },
+    {
+      "id": "RDL-017",
+      "action": "ADD",
+      "text": "INSTALL switch S-X near door",
+      "abstain": true,
+      "tags": [
+        "missing-location"
+      ]
+    },
+    {
+      "id": "RDL-018",
+      "action": "ADD",
+      "text": "PLACE luminaire L-X AT unknown",
+      "abstain": true,
+      "tags": [
+        "malformed-coordinate"
+      ]
+    },
+    {
+      "id": "RDL-019",
+      "action": "ADD",
+      "text": "ADD device R-200 AT 500",
+      "abstain": true,
+      "tags": [
+        "missing-coordinate"
+      ]
+    },
+    {
+      "id": "RDL-020",
+      "action": "ADD",
+      "text": "ADD receptacle R-201",
+      "abstain": true,
+      "tags": [
+        "missing-location"
+      ]
+    },
+    {
+      "id": "RDL-021",
+      "action": "DELETE",
+      "text": "DELETE DEL-01",
+      "target": "DEL-01",
+      "abstain": false,
+      "tags": [
+        "target-association"
+      ]
+    },
+    {
+      "id": "RDL-022",
+      "action": "DELETE",
+      "text": "REMOVE DEL-02",
+      "target": "DEL-02",
+      "abstain": false,
+      "tags": [
+        "target-association"
+      ]
+    },
+    {
+      "id": "RDL-023",
+      "action": "DELETE",
+      "text": "DELETE DEL-03",
+      "target": "DEL-03",
+      "abstain": false,
+      "tags": [
+        "target-association"
+      ]
+    },
+    {
+      "id": "RDL-024",
+      "action": "DELETE",
+      "text": "REMOVE DEL-04",
+      "target": "DEL-04",
+      "abstain": false,
+      "tags": [
+        "target-association"
+      ]
+    },
+    {
+      "id": "RDL-025",
+      "action": "DELETE",
+      "text": "DELETE DEL-05",
+      "target": "DEL-05",
+      "abstain": false,
+      "tags": [
+        "target-association"
+      ]
+    },
+    {
+      "id": "RDL-026",
+      "action": "DELETE",
+      "text": "REMOVE DEL-06",
+      "target": "DEL-06",
+      "abstain": false,
+      "tags": [
+        "target-association"
+      ]
+    },
+    {
+      "id": "RDL-027",
+      "action": "DELETE",
+      "text": "DELETE DEL-07",
+      "target": "DEL-07",
+      "abstain": false,
+      "tags": [
+        "target-association"
+      ]
+    },
+    {
+      "id": "RDL-028",
+      "action": "DELETE",
+      "text": "REMOVE DEL-08",
+      "target": "DEL-08",
+      "abstain": false,
+      "tags": [
+        "target-association"
+      ]
+    },
+    {
+      "id": "RDL-029",
+      "action": "DELETE",
+      "text": "DELETE DEL-09",
+      "target": "DEL-09",
+      "abstain": false,
+      "tags": [
+        "target-association"
+      ]
+    },
+    {
+      "id": "RDL-030",
+      "action": "DELETE",
+      "text": "REMOVE DEL-10",
+      "target": "DEL-10",
+      "abstain": false,
+      "tags": [
+        "target-association"
+      ]
+    },
+    {
+      "id": "RDL-031",
+      "action": "DELETE",
+      "text": "DELETE DEL-11",
+      "target": "DEL-11",
+      "abstain": false,
+      "tags": [
+        "target-association"
+      ]
+    },
+    {
+      "id": "RDL-032",
+      "action": "DELETE",
+      "text": "REMOVE DEL-12",
+      "target": "DEL-12",
+      "abstain": false,
+      "tags": [
+        "target-association"
+      ]
+    },
+    {
+      "id": "RDL-033",
+      "action": "DELETE",
+      "text": "DELETE X-404",
+      "abstain": true,
+      "tags": [
+        "missing-target"
+      ]
+    },
+    {
+      "id": "RDL-034",
+      "action": "DELETE",
+      "text": "REMOVE",
+      "abstain": true,
+      "tags": [
+        "missing-target"
+      ]
+    },
+    {
+      "id": "RDL-035",
+      "action": "DELETE",
+      "text": "DELETE panel by doorway",
+      "abstain": true,
+      "tags": [
+        "ambiguous-target"
+      ]
+    },
+    {
+      "id": "RDL-036",
+      "action": "DELETE",
+      "text": "ERASE DEL-01",
+      "abstain": true,
+      "tags": [
+        "unsupported-wording"
+      ]
+    },
+    {
+      "id": "RDL-037",
+      "action": "MOVE",
+      "text": "MOVE MOVE-01 TO 300,180",
+      "target": "MOVE-01",
+      "abstain": false,
+      "tags": [
+        "coordinate-or-displacement"
+      ]
+    },
+    {
+      "id": "RDL-038",
+      "action": "MOVE",
+      "text": "RELOCATE MOVE-02 TO 335,205",
+      "target": "MOVE-02",
+      "abstain": false,
+      "tags": [
+        "coordinate-or-displacement"
+      ]
+    },
+    {
+      "id": "RDL-039",
+      "action": "MOVE",
+      "text": "MOVE MOVE-03 TO 370,230",
+      "target": "MOVE-03",
+      "abstain": false,
+      "tags": [
+        "coordinate-or-displacement"
+      ]
+    },
+    {
+      "id": "RDL-040",
+      "action": "MOVE",
+      "text": "RELOCATE MOVE-04 TO 405,255",
+      "target": "MOVE-04",
+      "abstain": false,
+      "tags": [
+        "coordinate-or-displacement"
+      ]
+    },
+    {
+      "id": "RDL-041",
+      "action": "MOVE",
+      "text": "MOVE MOVE-05 TO 440,280",
+      "target": "MOVE-05",
+      "abstain": false,
+      "tags": [
+        "coordinate-or-displacement"
+      ]
+    },
+    {
+      "id": "RDL-042",
+      "action": "MOVE",
+      "text": "RELOCATE MOVE-06 TO 475,305",
+      "target": "MOVE-06",
+      "abstain": false,
+      "tags": [
+        "coordinate-or-displacement"
+      ]
+    },
+    {
+      "id": "RDL-043",
+      "action": "MOVE",
+      "text": "MOVE MOVE-07 50 NORTH",
+      "target": "MOVE-07",
+      "abstain": false,
+      "tags": [
+        "coordinate-or-displacement"
+      ]
+    },
+    {
+      "id": "RDL-044",
+      "action": "MOVE",
+      "text": "RELOCATE MOVE-08 55 SOUTH",
+      "target": "MOVE-08",
+      "abstain": false,
+      "tags": [
+        "coordinate-or-displacement"
+      ]
+    },
+    {
+      "id": "RDL-045",
+      "action": "MOVE",
+      "text": "MOVE MOVE-09 60 EAST",
+      "target": "MOVE-09",
+      "abstain": false,
+      "tags": [
+        "coordinate-or-displacement"
+      ]
+    },
+    {
+      "id": "RDL-046",
+      "action": "MOVE",
+      "text": "RELOCATE MOVE-10 65 WEST",
+      "target": "MOVE-10",
+      "abstain": false,
+      "tags": [
+        "coordinate-or-displacement"
+      ]
+    },
+    {
+      "id": "RDL-047",
+      "action": "MOVE",
+      "text": "MOVE MOVE-11 70 NORTH",
+      "target": "MOVE-11",
+      "abstain": false,
+      "tags": [
+        "coordinate-or-displacement"
+      ]
+    },
+    {
+      "id": "RDL-048",
+      "action": "MOVE",
+      "text": "RELOCATE MOVE-12 75 SOUTH",
+      "target": "MOVE-12",
+      "abstain": false,
+      "tags": [
+        "coordinate-or-displacement"
+      ]
+    },
+    {
+      "id": "RDL-049",
+      "action": "MOVE",
+      "text": "MOVE UNKNOWN-1 TO 400,300",
+      "abstain": true,
+      "tags": [
+        "missing-target"
+      ]
+    },
+    {
+      "id": "RDL-050",
+      "action": "MOVE",
+      "text": "MOVE MOVE-01",
+      "abstain": true,
+      "tags": [
+        "missing-destination"
+      ]
+    },
+    {
+      "id": "RDL-051",
+      "action": "MOVE",
+      "text": "SHIFT MOVE-02 20 EAST",
+      "abstain": true,
+      "tags": [
+        "unsupported-wording"
+      ]
+    },
+    {
+      "id": "RDL-052",
+      "action": "MOVE",
+      "text": "RELOCATE MOVE-03 TO east wall",
+      "abstain": true,
+      "tags": [
+        "malformed-coordinate"
+      ]
+    },
+    {
+      "id": "RDL-053",
+      "action": "RELABEL",
+      "text": "RELABEL LABEL-01 TO LABEL-01-R",
+      "target": "LABEL-01",
+      "abstain": false,
+      "tags": [
+        "label-change"
+      ]
+    },
+    {
+      "id": "RDL-054",
+      "action": "RELABEL",
+      "text": "RENAME LABEL-02 TO LABEL-02-R",
+      "target": "LABEL-02",
+      "abstain": false,
+      "tags": [
+        "label-change"
+      ]
+    },
+    {
+      "id": "RDL-055",
+      "action": "RELABEL",
+      "text": "RELABEL LABEL-03 TO LABEL-03-R",
+      "target": "LABEL-03",
+      "abstain": false,
+      "tags": [
+        "label-change"
+      ]
+    },
+    {
+      "id": "RDL-056",
+      "action": "RELABEL",
+      "text": "RENAME LABEL-04 TO LABEL-04-R",
+      "target": "LABEL-04",
+      "abstain": false,
+      "tags": [
+        "label-change"
+      ]
+    },
+    {
+      "id": "RDL-057",
+      "action": "RELABEL",
+      "text": "RELABEL LABEL-05 TO LABEL-05-R",
+      "target": "LABEL-05",
+      "abstain": false,
+      "tags": [
+        "label-change"
+      ]
+    },
+    {
+      "id": "RDL-058",
+      "action": "RELABEL",
+      "text": "RENAME LABEL-06 TO LABEL-06-R",
+      "target": "LABEL-06",
+      "abstain": false,
+      "tags": [
+        "label-change"
+      ]
+    },
+    {
+      "id": "RDL-059",
+      "action": "RELABEL",
+      "text": "RELABEL LABEL-07 TO LABEL-07-R",
+      "target": "LABEL-07",
+      "abstain": false,
+      "tags": [
+        "label-change"
+      ]
+    },
+    {
+      "id": "RDL-060",
+      "action": "RELABEL",
+      "text": "RENAME LABEL-08 TO LABEL-08-R",
+      "target": "LABEL-08",
+      "abstain": false,
+      "tags": [
+        "label-change"
+      ]
+    },
+    {
+      "id": "RDL-061",
+      "action": "RELABEL",
+      "text": "RELABEL LABEL-09 TO LABEL-09-R",
+      "target": "LABEL-09",
+      "abstain": false,
+      "tags": [
+        "label-change"
+      ]
+    },
+    {
+      "id": "RDL-062",
+      "action": "RELABEL",
+      "text": "RENAME LABEL-10 TO LABEL-10-R",
+      "target": "LABEL-10",
+      "abstain": false,
+      "tags": [
+        "label-change"
+      ]
+    },
+    {
+      "id": "RDL-063",
+      "action": "RELABEL",
+      "text": "RELABEL LABEL-11 TO LABEL-11-R",
+      "target": "LABEL-11",
+      "abstain": false,
+      "tags": [
+        "label-change"
+      ]
+    },
+    {
+      "id": "RDL-064",
+      "action": "RELABEL",
+      "text": "RENAME LABEL-12 TO LABEL-12-R",
+      "target": "LABEL-12",
+      "abstain": false,
+      "tags": [
+        "label-change"
+      ]
+    },
+    {
+      "id": "RDL-065",
+      "action": "RELABEL",
+      "text": "RELABEL LABEL-01",
+      "abstain": true,
+      "tags": [
+        "missing-new-label"
+      ]
+    },
+    {
+      "id": "RDL-066",
+      "action": "RELABEL",
+      "text": "RENAME UNKNOWN-2 TO NEW-2",
+      "abstain": true,
+      "tags": [
+        "missing-target"
+      ]
+    },
+    {
+      "id": "RDL-067",
+      "action": "RELABEL",
+      "text": "RELABEL panel TO PNL-B",
+      "abstain": true,
+      "tags": [
+        "ambiguous-target"
+      ]
+    },
+    {
+      "id": "RDL-068",
+      "action": "RELABEL",
+      "text": "CALL LABEL-02 LABEL-NEW",
+      "abstain": true,
+      "tags": [
+        "unsupported-wording"
+      ]
+    },
+    {
+      "id": "RDL-069",
+      "action": "MODIFY",
+      "text": "MODIFY MOD-01 SET voltage=120",
+      "target": "MOD-01",
+      "abstain": false,
+      "tags": [
+        "property-change"
+      ]
+    },
+    {
+      "id": "RDL-070",
+      "action": "MODIFY",
+      "text": "CHANGE MOD-02 SET wattage=VALUE-2",
+      "target": "MOD-02",
+      "abstain": false,
+      "tags": [
+        "property-change"
+      ]
+    },
+    {
+      "id": "RDL-071",
+      "action": "MODIFY",
+      "text": "MODIFY MOD-03 SET rating=true",
+      "target": "MOD-03",
+      "abstain": false,
+      "tags": [
+        "property-change"
+      ]
+    },
+    {
+      "id": "RDL-072",
+      "action": "MODIFY",
+      "text": "CHANGE MOD-04 SET phase=123",
+      "target": "MOD-04",
+      "abstain": false,
+      "tags": [
+        "property-change"
+      ]
+    },
+    {
+      "id": "RDL-073",
+      "action": "MODIFY",
+      "text": "MODIFY MOD-05 SET mounting=VALUE-5",
+      "target": "MOD-05",
+      "abstain": false,
+      "tags": [
+        "property-change"
+      ]
+    },
+    {
+      "id": "RDL-074",
+      "action": "MODIFY",
+      "text": "CHANGE MOD-06 SET circuit=false",
+      "target": "MOD-06",
+      "abstain": false,
+      "tags": [
+        "property-change"
+      ]
+    },
+    {
+      "id": "RDL-075",
+      "action": "MODIFY",
+      "text": "MODIFY MOD-07 SET load=126",
+      "target": "MOD-07",
+      "abstain": false,
+      "tags": [
+        "property-change"
+      ]
+    },
+    {
+      "id": "RDL-076",
+      "action": "MODIFY",
+      "text": "CHANGE MOD-08 SET status=VALUE-8",
+      "target": "MOD-08",
+      "abstain": false,
+      "tags": [
+        "property-change"
+      ]
+    },
+    {
+      "id": "RDL-077",
+      "action": "MODIFY",
+      "text": "MODIFY MOD-09 SET height=true",
+      "target": "MOD-09",
+      "abstain": false,
+      "tags": [
+        "property-change"
+      ]
+    },
+    {
+      "id": "RDL-078",
+      "action": "MODIFY",
+      "text": "CHANGE MOD-10 SET manufacturer=129",
+      "target": "MOD-10",
+      "abstain": false,
+      "tags": [
+        "property-change"
+      ]
+    },
+    {
+      "id": "RDL-079",
+      "action": "MODIFY",
+      "text": "MODIFY MOD-11 SET size=VALUE-11",
+      "target": "MOD-11",
+      "abstain": false,
+      "tags": [
+        "property-change"
+      ]
+    },
+    {
+      "id": "RDL-080",
+      "action": "MODIFY",
+      "text": "CHANGE MOD-12 SET note=false",
+      "target": "MOD-12",
+      "abstain": false,
+      "tags": [
+        "property-change"
+      ]
+    },
+    {
+      "id": "RDL-081",
+      "action": "MODIFY",
+      "text": "MODIFY MOD-01 SET",
+      "abstain": true,
+      "tags": [
+        "missing-property"
+      ]
+    },
+    {
+      "id": "RDL-082",
+      "action": "MODIFY",
+      "text": "CHANGE UNKNOWN-3 SET voltage=277",
+      "abstain": true,
+      "tags": [
+        "missing-target"
+      ]
+    },
+    {
+      "id": "RDL-083",
+      "action": "MODIFY",
+      "text": "MODIFY panel SET rating=200",
+      "abstain": true,
+      "tags": [
+        "ambiguous-target"
+      ]
+    },
+    {
+      "id": "RDL-084",
+      "action": "MODIFY",
+      "text": "ADJUST MOD-02 wattage 18",
+      "abstain": true,
+      "tags": [
+        "unsupported-wording"
+      ]
+    },
+    {
+      "id": "RDL-085",
+      "action": "REROUTE",
+      "text": "REROUTE ROUTE-01 VIA 100,500; 160,430; 220,500",
+      "target": "ROUTE-01",
+      "abstain": false,
+      "tags": [
+        "route-geometry"
+      ]
+    },
+    {
+      "id": "RDL-086",
+      "action": "REROUTE",
+      "text": "RE-ROUTE ROUTE-02 VIA 140,500; 200,410; 260,500",
+      "target": "ROUTE-02",
+      "abstain": false,
+      "tags": [
+        "route-geometry"
+      ]
+    },
+    {
+      "id": "RDL-087",
+      "action": "REROUTE",
+      "text": "REROUTE ROUTE-03 VIA 180,500; 240,390; 300,500",
+      "target": "ROUTE-03",
+      "abstain": false,
+      "tags": [
+        "route-geometry"
+      ]
+    },
+    {
+      "id": "RDL-088",
+      "action": "REROUTE",
+      "text": "RE-ROUTE ROUTE-04 VIA 220,500; 280,430; 340,500",
+      "target": "ROUTE-04",
+      "abstain": false,
+      "tags": [
+        "route-geometry"
+      ]
+    },
+    {
+      "id": "RDL-089",
+      "action": "REROUTE",
+      "text": "REROUTE ROUTE-05 VIA 260,500; 320,410; 380,500",
+      "target": "ROUTE-05",
+      "abstain": false,
+      "tags": [
+        "route-geometry"
+      ]
+    },
+    {
+      "id": "RDL-090",
+      "action": "REROUTE",
+      "text": "RE-ROUTE ROUTE-06 VIA 300,500; 360,390; 420,500",
+      "target": "ROUTE-06",
+      "abstain": false,
+      "tags": [
+        "route-geometry"
+      ]
+    },
+    {
+      "id": "RDL-091",
+      "action": "REROUTE",
+      "text": "REROUTE ROUTE-07 VIA 340,500; 400,430; 460,500",
+      "target": "ROUTE-07",
+      "abstain": false,
+      "tags": [
+        "route-geometry"
+      ]
+    },
+    {
+      "id": "RDL-092",
+      "action": "REROUTE",
+      "text": "RE-ROUTE ROUTE-08 VIA 380,500; 440,410; 500,500",
+      "target": "ROUTE-08",
+      "abstain": false,
+      "tags": [
+        "route-geometry"
+      ]
+    },
+    {
+      "id": "RDL-093",
+      "action": "REROUTE",
+      "text": "REROUTE ROUTE-09 VIA 420,500; 480,390; 540,500",
+      "target": "ROUTE-09",
+      "abstain": false,
+      "tags": [
+        "route-geometry"
+      ]
+    },
+    {
+      "id": "RDL-094",
+      "action": "REROUTE",
+      "text": "RE-ROUTE ROUTE-10 VIA 460,500; 520,430; 580,500",
+      "target": "ROUTE-10",
+      "abstain": false,
+      "tags": [
+        "route-geometry"
+      ]
+    },
+    {
+      "id": "RDL-095",
+      "action": "REROUTE",
+      "text": "REROUTE ROUTE-11 VIA 500,500; 560,410; 620,500",
+      "target": "ROUTE-11",
+      "abstain": false,
+      "tags": [
+        "route-geometry"
+      ]
+    },
+    {
+      "id": "RDL-096",
+      "action": "REROUTE",
+      "text": "RE-ROUTE ROUTE-12 VIA 540,500; 600,390; 660,500",
+      "target": "ROUTE-12",
+      "abstain": false,
+      "tags": [
+        "route-geometry"
+      ]
+    },
+    {
+      "id": "RDL-097",
+      "action": "REROUTE",
+      "text": "REROUTE ROUTE-01 VIA 100,500",
+      "abstain": true,
+      "tags": [
+        "incomplete-route"
+      ]
+    },
+    {
+      "id": "RDL-098",
+      "action": "REROUTE",
+      "text": "REROUTE UNKNOWN-4 VIA 100,500; 200,500",
+      "abstain": true,
+      "tags": [
+        "missing-target"
+      ]
+    },
+    {
+      "id": "RDL-099",
+      "action": "REROUTE",
+      "text": "REROUTE conduit near panel",
+      "abstain": true,
+      "tags": [
+        "ambiguous-target"
+      ]
+    },
+    {
+      "id": "RDL-100",
+      "action": "REROUTE",
+      "text": "ROUTE ROUTE-02 THROUGH 100,500; 200,500",
+      "abstain": true,
+      "tags": [
+        "unsupported-wording"
+      ]
+    }
+  ]
+}

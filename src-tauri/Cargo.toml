@@ -1,8 +1,8 @@
 [package]
-name = "continuity-layer"
+name = "redline"
 version = "0.1.0"
-description = "Continuity Layer desktop app"
-authors = ["Continuity Layer"]
+description = "Redline electrical drawing continuity desktop app"
+authors = ["Redline"]
 edition = "2021"
 
 [features]
@@ -10,7 +10,7 @@ default = []
 founder-build = []
 
 [lib]
-name = "continuity_layer_lib"
+name = "redline_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]

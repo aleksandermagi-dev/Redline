@@ -47,6 +47,14 @@ body {
   margin-top: 0.85rem;
 }
 
+.success {
+  background: #e8f8ef;
+  border: 1px solid #8bd4a8;
+  border-radius: 8px;
+  color: #174b2d;
+  padding: 0.8rem;
+}
+
 .licenseBanner {
   align-items: center;
   background: #eef2e7;
@@ -786,4 +794,5 @@ li {
   .agentAccessCallout {
     grid-template-columns: 1fr;
   }
+
 }

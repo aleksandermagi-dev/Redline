@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import type { BenchmarkProfile, ContinuityPacket, DecisionReviewState, DecisionReviewSuggestion, ExtractionDraft, MemoryItem, MemoryRecordType, MemoryRepairPreview, MemoryRepairResult, Project, ProjectCandidate, ProjectCheck, ProjectDiscoveryScanResult, ProjectDiscoveryWarning, ProjectImportResult, ProjectMemory, ProjectOverview, ProjectValidationSummary, WorkflowAuditLane, WorkflowAuditPreset, WorkflowModuleDefinition, WorkflowRun } from "../../shared/types";
 import { continuityExplanation, driftExplanation, validationExplanation, workflowEvidenceMeaning } from "../../shared/readability";
@@ -10,7 +10,7 @@ import "./styles.css";
 
 const tabs = ["Overview", "Decision Review", "Validation", "Memory", "Project Health", "Workflows", "Timeline / History", "Decisions / Why", "Branches", "Tasks", "Drift / Contradictions", "Docs / Copy Warnings", "Reports", "Local Access"];
 
-function App() {
+function SoftwareContinuityApp() {
   const [projects, setProjects] = useState<Project[]>([]);
   const [selectedId, setSelectedId] = useState<string>("");
   const selectedIdRef = useRef("");
@@ -1629,4 +1629,11 @@ function LicenseBanner({ state, busy, onRefresh, onDeactivate }: {
   </section>;
 }
 
-createRoot(document.getElementById("root")!).render(<App />);
+const softwareContinuityMode = window.location.pathname.startsWith("/continuity") || window.location.pathname.startsWith("/software");
+const RedlineApp = lazy(() => import("./electricalApp"));
+
+createRoot(document.getElementById("root")!).render(
+  softwareContinuityMode
+    ? <SoftwareContinuityApp />
+    : <Suspense fallback={<main className="licenseShell"><section className="licensePanel"><h1>Loading Redline</h1></section></main>}><RedlineApp /></Suspense>
+);

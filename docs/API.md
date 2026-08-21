@@ -187,7 +187,7 @@ Archived records are hidden from default overview lists and continuity packets, 
 
 ## CLI And MCP Agent Access
 
-> Developer preview: these source-repo connectors are not packaged in the public desktop subscription yet.
+> Compatibility developer surface: these software-continuity connectors are retained for existing users, but they are not part of the electrical Redline workflow.
 
 The CLI and MCP server use the local HTTP API. Start the API first with `npm run start` or `npm run dev`.
 

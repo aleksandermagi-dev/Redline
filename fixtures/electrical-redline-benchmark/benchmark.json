@@ -1,0 +1,40 @@
+{
+  "name": "Electrical Redline Compiler V0 - 20 change benchmark",
+  "sheet": { "number": "E-101", "title": "Representative Electrical Plan", "width": 1000, "height": 700 },
+  "entities": [
+    { "id": "entity-j14", "kind": "junction-box", "label": "J-14", "x": 300, "y": 220 },
+    { "id": "entity-s1", "kind": "switch", "label": "S-1", "x": 420, "y": 260 },
+    { "id": "entity-r1", "kind": "receptacle", "label": "R-1", "x": 180, "y": 180 },
+    { "id": "entity-r2", "kind": "receptacle", "label": "R-2", "x": 260, "y": 180 },
+    { "id": "entity-r3", "kind": "receptacle", "label": "R-3", "x": 340, "y": 180 },
+    { "id": "entity-l1", "kind": "luminaire", "label": "L-1", "x": 220, "y": 360 },
+    { "id": "entity-l2", "kind": "luminaire", "label": "L-2", "x": 380, "y": 360 },
+    { "id": "entity-panel", "kind": "panel", "label": "PNL-A", "x": 80, "y": 520 },
+    { "id": "entity-circuit", "kind": "circuit", "label": "CKT-1", "x": 120, "y": 590 },
+    { "id": "entity-c1", "kind": "conduit", "label": "C-1", "x": 180, "y": 500, "width": 300, "route": [[180, 510], [480, 510]] },
+    { "id": "entity-c2", "kind": "conduit", "label": "C-2", "x": 500, "y": 520, "width": 300, "route": [[500, 530], [800, 530]] },
+    { "id": "entity-c3", "kind": "conduit", "label": "C-3", "x": 300, "y": 640, "width": 260, "route": [[300, 650], [560, 650]] }
+  ],
+  "cases": [
+    { "id": "E101-001", "action": "ADD", "text": "ADD receptacle R-4 AT 780,220", "target": "R-4", "abstain": false },
+    { "id": "E101-002", "action": "ADD", "text": "ADD switch S-3 AT 820,300", "target": "S-3", "abstain": false },
+    { "id": "E101-003", "action": "ADD", "text": "ADD luminaire L-7 AT 600,420", "target": "L-7", "abstain": false },
+    { "id": "E101-004", "action": "ADD", "text": "ADD junction-box J-20 AT 500,600", "target": "J-20", "abstain": false },
+    { "id": "E101-005", "action": "ADD", "text": "ADD new receptacle near office", "abstain": true },
+    { "id": "E101-006", "action": "DELETE", "text": "DELETE R-1", "target": "R-1", "abstain": false },
+    { "id": "E101-007", "action": "DELETE", "text": "REMOVE L-2", "target": "L-2", "abstain": false },
+    { "id": "E101-008", "action": "DELETE", "text": "DELETE X-404", "target": "X-404", "abstain": true },
+    { "id": "E101-009", "action": "MOVE", "text": "MOVE J-14 TO 420,240", "target": "J-14", "abstain": false },
+    { "id": "E101-010", "action": "MOVE", "text": "RELOCATE S-1 60 EAST", "target": "S-1", "abstain": false },
+    { "id": "E101-011", "action": "MOVE", "text": "MOVE panel by doorway", "abstain": true },
+    { "id": "E101-012", "action": "RELABEL", "text": "RELABEL PNL-A TO PNL-A1", "target": "PNL-A", "abstain": false },
+    { "id": "E101-013", "action": "RELABEL", "text": "RENAME CKT-1 TO CKT-101", "target": "CKT-1", "abstain": false },
+    { "id": "E101-014", "action": "RELABEL", "text": "RELABEL R-2", "target": "R-2", "abstain": true },
+    { "id": "E101-015", "action": "MODIFY", "text": "MODIFY R-3 SET voltage=240", "target": "R-3", "abstain": false },
+    { "id": "E101-016", "action": "MODIFY", "text": "CHANGE L-1 SET wattage=18", "target": "L-1", "abstain": false },
+    { "id": "E101-017", "action": "MODIFY", "text": "MODIFY PNL-A SET", "target": "PNL-A", "abstain": true },
+    { "id": "E101-018", "action": "REROUTE", "text": "REROUTE C-1 VIA 200,500; 350,450; 500,500", "target": "C-1", "abstain": false },
+    { "id": "E101-019", "action": "REROUTE", "text": "REROUTE C-2 VIA 500,520; 650,460; 800,520", "target": "C-2", "abstain": false },
+    { "id": "E101-020", "action": "REROUTE", "text": "REROUTE C-3 VIA 300,650; 500,620", "target": "C-3", "abstain": false }
+  ]
+}

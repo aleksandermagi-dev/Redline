@@ -1,25 +1,16 @@
-# Continuity Layer 0.1.0 Desktop Subscription
+# Redline Milestone 1
 
-Continuity Layer is shared project memory for humans and AI agents.
+Redline is now the primary product in this repository.
 
-Included:
-- Windows desktop app
-- Local SQLite project memory
-- Project folder scanning
-- Health and drift reports
-- Validation summary and detected checks
-- Continuity packets
-- Continuity packet exports for agent handoff
-- Lemon Squeezy subscription activation
-- Seven-day offline grace period
-- Read-only local memory after subscription expiry
-- Review-safe agent updates
-- Launch proof script for the synthetic demo fixture
-- $19/month desktop subscription
+Highlights:
 
-Known limitations:
-- Not code-signed yet
-- Windows-first package
-- No hosted sync
-- No automatic command execution
-- No automatic patch application
+- default electrical review workspace;
+- 100-case explicit benchmark;
+- formal accuracy and false-confidence thresholds;
+- duplicate, contradiction, stale-revision, and already-incorporated validation;
+- edit-time continuity revalidation;
+- deterministic revised SVG, overlay, register, and ambiguity outputs;
+- preserved software continuity workspace at `/continuity`;
+- retired hosted campaign experiment.
+
+Known boundary: arbitrary OCR and native CAD editing are not bundled. The next milestone begins with one customer-authorized drawing trial.

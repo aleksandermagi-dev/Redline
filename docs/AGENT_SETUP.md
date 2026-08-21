@@ -1,6 +1,6 @@
 # Agent Setup
 
-> Developer preview: CLI and MCP connectors are not packaged in the public desktop subscription yet. These source-repo commands remain useful for internal release proof and invited technical testing.
+> Compatibility developer surface: CLI and MCP connectors serve the preserved software-continuity workspace. They are not electrical drawing adapters.
 
 Continuity Layer exposes local project memory to humans and AI agents through the local API, CLI, and MCP server.
 

@@ -1,0 +1,43 @@
+:root { color-scheme: light; }
+* { box-sizing: border-box; }
+body { margin: 0; }
+.ercShell { min-height: 100vh; background: #f3f1ea; color: #17201d; font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+.ercHeader { min-height: 190px; padding: 34px 42px 30px; display: flex; justify-content: space-between; gap: 30px; align-items: flex-end; color: #f8f7f2; background: radial-gradient(circle at 75% 0%, #315e50 0, #18372f 34%, #102720 75%); border-bottom: 5px solid #f3aa3a; }
+.ercHeader h1 { margin: 2px 0 8px; font-family: Georgia, "Times New Roman", serif; font-size: clamp(2.2rem, 5vw, 4.5rem); font-weight: 500; letter-spacing: -.04em; }
+.ercHeader p { margin: 0; max-width: 720px; color: #cbd9d3; }
+.ercEyebrow { margin: 0 0 7px !important; color: #b76b17 !important; font-size: .72rem; font-weight: 800; letter-spacing: .14em; text-transform: uppercase; }
+.ercHeader .ercEyebrow { color: #ffc56a !important; }
+.ercHeaderActions { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+.ercHeaderActions a, .ercHeaderActions button, .ercShell button { min-height: 42px; padding: 10px 16px; border: 0; border-radius: 5px; font: inherit; font-weight: 750; cursor: pointer; }
+.ercHeaderActions a { color: #fff; text-decoration: none; border: 1px solid #52766b; }
+.ercHeaderActions button, .ercShell button { color: #1e241e; background: #f3aa3a; }
+.ercShell button:disabled { cursor: not-allowed; opacity: .55; }
+.ercError { margin: 18px 34px 0; padding: 12px 16px; color: #8b1e1e; background: #fff0ed; border: 1px solid #eab2aa; border-radius: 6px; }
+.ercControlBar { position: sticky; top: 0; z-index: 4; padding: 14px 34px; display: flex; align-items: end; gap: 18px; background: rgba(249,248,243,.96); border-bottom: 1px solid #d8d4c7; box-shadow: 0 4px 14px rgba(39,45,41,.05); backdrop-filter: blur(10px); }
+.ercControlBar label { min-width: 260px; font-size: .72rem; font-weight: 800; letter-spacing: .08em; text-transform: uppercase; }
+.ercControlBar select { width: 100%; margin-top: 5px; padding: 9px 12px; border: 1px solid #b9b8ae; border-radius: 5px; background: #fff; font: inherit; }
+.ercStat { min-width: 90px; padding-left: 15px; border-left: 1px solid #c9c6bb; }
+.ercStat span { display: block; color: #68716d; font-size: .72rem; text-transform: uppercase; }
+.ercStat strong { font-size: 1.25rem; }.ercStat.good strong { color: #17603d; }.ercStat.warn strong { color: #a34e19; }
+.ercApply { margin-left: auto; background: #1d5a45 !important; color: #fff !important; }
+.ercDrawingGrid { padding: 26px 34px; display: grid; grid-template-columns: 1fr .75fr 1fr; gap: 14px; background: #dedbd1; border-bottom: 1px solid #ccc7b9; }
+.ercDrawingPane { min-width: 0; background: #fff; border: 1px solid #c7c4ba; box-shadow: 0 8px 24px rgba(36,45,39,.08); }
+.ercDrawingPane header { min-height: 58px; padding: 10px 14px; display: flex; flex-direction: column; justify-content: center; border-bottom: 1px solid #d9d6cc; }
+.ercDrawingPane header strong { font-family: Georgia, serif; font-size: 1.07rem; }.ercDrawingPane header span { color: #747a76; font-size: .76rem; }
+.ercCanvas { aspect-ratio: 1.43; overflow: hidden; background: #fbfaf5; }.ercCanvas img { width: 100%; height: 100%; object-fit: contain; display: block; }
+.ercEvidenceList { height: min(380px, 27vw); min-height: 240px; overflow: auto; padding: 12px; background: #faf8f0; }
+.ercEvidenceList div { margin-bottom: 8px; padding: 10px 11px; display: grid; gap: 4px; background: #fff; border-left: 4px solid #20795b; box-shadow: 0 1px 4px rgba(0,0,0,.06); }
+.ercEvidenceList div.ambiguous { border-left-color: #d35b35; background: #fff5ef; }.ercEvidenceList span { width: max-content; padding: 2px 5px; color: #fff; background: #276b56; border-radius: 3px; font-size: .62rem; font-weight: 800; text-transform: uppercase; }.ercEvidenceList .ambiguous span { background: #b6492a; }.ercEvidenceList small { color: #777; }
+.ercWorkArea { padding: 34px; display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 28px; }
+.ercSectionHeading { display: flex; justify-content: space-between; gap: 20px; align-items: end; margin-bottom: 15px; }.ercSectionHeading h2 { margin: 0; font-family: Georgia, serif; font-size: 2rem; font-weight: 500; }.ercSectionHeading > span { color: #727873; font-size: .82rem; }
+.ercCandidateList { display: grid; gap: 10px; }.ercCandidate { display: grid; grid-template-columns: 84px 1fr auto; gap: 15px; align-items: center; padding: 15px; background: #fff; border: 1px solid #d3d0c6; border-left: 5px solid #d79531; box-shadow: 0 3px 10px rgba(36,45,39,.04); }.ercCandidate.approved, .ercCandidate.committed { border-left-color: #28785d; }.ercCandidate.rejected, .ercCandidate.failed { opacity: .66; border-left-color: #8b3f35; }
+.ercActionBadge { padding: 8px 6px; color: #fff; background: #253c35; border-radius: 4px; text-align: center; font-size: .73rem; font-weight: 900; letter-spacing: .07em; }.ercCandidateTitle { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }.ercCandidateTitle h3 { margin: 0; font-family: Georgia, serif; font-size: 1.25rem; }.ercCandidateBody p { margin: 6px 0; }.ercCandidateBody small { color: #707771; }
+.confidence, .status { padding: 3px 6px; border-radius: 10px; font-size: .66rem; font-weight: 800; text-transform: uppercase; }.confidence.high { background: #dff3e9; color: #18553f; }.confidence.medium { background: #fff0ce; color: #854a10; }.confidence.low { background: #f8ded7; color: #8e2f24; }.status { background: #ebeae5; color: #545c57; }
+.ercReviewActions { display: flex; gap: 7px; }.ercReviewActions .edit { color: #21483d; background: #e5ece8; }.ercReviewActions .reject { color: #842e26; background: #f4e4df; }
+.ercInlineEdit { grid-column: 2 / -1; display: flex; align-items: end; gap: 10px; padding-top: 12px; border-top: 1px solid #ddd9cf; }.ercInlineEdit label { flex: 1; color: #59615c; font-size: .72rem; font-weight: 800; text-transform: uppercase; }.ercInlineEdit input { width: 100%; margin-top: 5px; padding: 9px 10px; border: 1px solid #a9aca7; border-radius: 4px; font: inherit; text-transform: none; }.ercInlineEdit > div { display: flex; gap: 6px; }.ercInlineEdit p { margin: 0; color: #9b3328; }
+.ercSidebar { display: grid; align-content: start; gap: 16px; }.ercCard { padding: 18px; background: #fff; border: 1px solid #d2cfc5; box-shadow: 0 5px 15px rgba(36,45,39,.05); }.ercCard h3 { margin: 0 0 12px; font-family: Georgia, serif; font-size: 1.35rem; }.ercCard > a { display: block; margin-top: 8px; color: #155f47; font-weight: 750; }
+.ercCard.benchmark { color: #f7f4e9; background: #18372f; border-color: #18372f; }.ercCard.benchmark .ercEyebrow { color: #ffc56a !important; }.ercBenchmarkMetric { padding: 10px 0; display: flex; align-items: baseline; gap: 10px; border-top: 1px solid #416157; }.ercBenchmarkMetric strong { font-family: Georgia, serif; font-size: 2rem; color: #8fe0bd; }.ercBenchmarkMetric span { color: #c5d5cf; font-size: .78rem; }.ercBenchmarkMetric.risk strong { color: #ffc56a; }.ercBenchmarkNote { color: #b8cac3; font-size: .78rem; }
+.ercAmbiguity { padding: 11px 0; border-top: 1px solid #e0ddd4; }.ercAmbiguity strong { color: #a04428; font-size: .76rem; }.ercAmbiguity p { margin: 4px 0; }.ercAmbiguity small { color: #717873; }.ercEmpty { color: #777d78; font-style: italic; }
+.ercWelcome { width: min(720px, calc(100% - 40px)); margin: 70px auto; padding: 40px; background: #fff; border: 1px solid #d2cfc5; text-align: center; }.ercWelcome h2 { margin: 0; font-family: Georgia, serif; font-size: 2.4rem; font-weight: 500; }
+@media (max-width: 1050px) { .ercDrawingGrid { grid-template-columns: 1fr 1fr; }.ercEvidencePane { grid-column: 1 / -1; }.ercEvidenceList { height: 260px; }.ercWorkArea { grid-template-columns: 1fr; }.ercSidebar { grid-template-columns: repeat(3, 1fr); } }
+@media (max-width: 720px) { .ercHeader { padding: 26px 20px; display: block; }.ercHeaderActions { margin-top: 22px; }.ercControlBar { position: static; padding: 14px 20px; flex-wrap: wrap; }.ercControlBar label { width: 100%; }.ercApply { margin-left: 0; width: 100%; }.ercDrawingGrid { padding: 18px; grid-template-columns: 1fr; }.ercEvidencePane { grid-column: auto; }.ercWorkArea { padding: 22px 18px; }.ercCandidate { grid-template-columns: 70px 1fr; }.ercReviewActions { grid-column: 1 / -1; }.ercSidebar { grid-template-columns: 1fr; } }

@@ -61,12 +61,14 @@ import { createSnapshotFromBrowserSelection, createSnapshotFromFiles, createSnap
 import { buildSourceMemoryDrafts, sourceRecordFromDraft } from "./sourceMemory";
 import { getWorkflowModule, getWorkflowModules, runWorkflowModule, workflowInputSummary } from "./workflows";
 import { healthInterpretation, validationExplanation, warningExplanation } from "../../shared/readability";
+import { registerElectricalRoutes } from "./electricalRoutes";
 
 export function createApp(db: AppDb = createDb()) {
   const app = express();
   const ai = createAiAdapter();
   app.use(cors());
   app.use(express.json({ limit: "2mb" }));
+  registerElectricalRoutes(app, db);
 
   app.get("/", (_req, res) => {
     const frontendUrl = process.env.FRONTEND_URL ?? "http://127.0.0.1:5173";
@@ -553,7 +555,8 @@ export function createApp(db: AppDb = createDb()) {
 
   app.use((error: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
     const message = error instanceof Error ? error.message : "Unexpected error";
-    res.status(400).json({ error: message });
+    const status = error instanceof Error && "status" in error && typeof error.status === "number" ? error.status : 400;
+    res.status(status).json({ error: message });
   });
 
   return app;

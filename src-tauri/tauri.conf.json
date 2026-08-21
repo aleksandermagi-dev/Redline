@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Continuity Layer",
+  "productName": "Redline",
   "version": "0.1.0",
   "identifier": "dev.aleksandermagi.continuitylayer",
   "build": {
@@ -12,7 +12,7 @@
   "app": {
     "windows": [
       {
-        "title": "Continuity Layer",
+        "title": "Redline",
         "width": 1280,
         "height": 860,
         "minWidth": 980,
@@ -26,7 +26,7 @@
   "bundle": {
     "active": true,
     "targets": ["nsis"],
-    "publisher": "Continuity Layer",
+    "publisher": "Redline",
     "windows": {
       "nsis": {
         "displayLanguageSelector": false
